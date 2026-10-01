@@ -11,13 +11,17 @@ set -u
 cd "$(dirname "$0")/.." || exit 1
 ROOT="$(pwd)"
 
-DOMAIN=""; EMAIL=""; LOCAL=0; TZ_VALUE="${TZ:-Europe/Moscow}"
+DOMAIN=""; EMAIL=""; LOCAL=0; BEHIND=0; APP_PORT=8081; TZ_VALUE="${TZ:-Europe/Moscow}"
 while [ $# -gt 0 ]; do
   case "$1" in
     --domain) DOMAIN="${2:-}"; shift 2 ;;
     --email)  EMAIL="${2:-}"; shift 2 ;;
     --tz)     TZ_VALUE="${2:-}"; shift 2 ;;
     --local)  LOCAL=1; shift ;;
+    # Порты 80 и 443 заняты чужим веб-сервером: свой Caddy не поднимаем,
+    # приложение слушает только локальный порт, сертификат остаётся за тем прокси.
+    --behind-proxy) BEHIND=1; shift
+                    case "${1:-}" in [0-9]*) APP_PORT="$1"; shift ;; esac ;;
     *) echo "Неизвестный ключ: $1"; exit 1 ;;
   esac
 done
@@ -31,8 +35,10 @@ fi
 if [ "$LOCAL" = 0 ] && [ -z "$DOMAIN" ]; then
   echo "ОСТАНОВ: укажите --domain inbox.example.com или --local"; exit 1
 fi
+# За чужим прокси сертификат получаем не мы, поэтому почта для Let's Encrypt не нужна —
+# но администратора на неё всё равно заводим, поэтому адрес спрашиваем.
 if [ "$LOCAL" = 0 ] && [ -z "$EMAIL" ]; then
-  echo "ОСТАНОВ: укажите --email для уведомлений Let's Encrypt"; exit 1
+  echo "ОСТАНОВ: укажите --email — на него заводится администратор"; exit 1
 fi
 
 say() { echo; echo "=== $* ==="; }
@@ -67,6 +73,12 @@ else
   else
     SITE="https://$DOMAIN"; APP_URL="https://$DOMAIN"; HOSTS="$DOMAIN,localhost,127.0.0.1"; ACME="$EMAIL"
     ADMIN_EMAIL="$EMAIL"
+  fi
+  if [ "$BEHIND" = 1 ]; then
+    # Порт для чужого прокси и склейка файлов compose: дальше docker compose
+    # подхватывает оба файла сам, из переменной COMPOSE_FILE.
+    printf '\n# Установка за существующим прокси\nAPP_PORT=%s\nCOMPOSE_FILE=docker-compose.yml:docker-compose.behind-proxy.yml\n' \
+      "$APP_PORT" >> .env
   fi
   sed -i \
     -e "s|^SITE_ADDRESS=.*|SITE_ADDRESS=$SITE|" \
@@ -124,12 +136,27 @@ bash scripts/install-modules.sh || exit 1
 
 say "5. Проверка снаружи"
 URL=$(grep '^APP_URL=' .env | cut -d= -f2-)
-EXT=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$URL/login" 2>/dev/null)
-echo "$URL/login -> ${EXT:-нет ответа}"
-if [ "$EXT" != 200 ]; then
-  echo "ВНИМАНИЕ: снаружи страница пока не открывается."
-  echo "Проверьте: запись DNS указывает на этот сервер, порты 80 и 443 открыты в фаерволе,"
-  echo "и сертификат успел выписаться: docker compose logs caddy | tail -30"
+if [ "$BEHIND" = 1 ]; then
+  LOC=$(curl -s -o /dev/null -m 15 -H 'X-Forwarded-Proto: https' -w '%{http_code}' \
+        "http://127.0.0.1:$APP_PORT/login" 2>/dev/null)
+  echo "локальный порт 127.0.0.1:$APP_PORT -> ${LOC:-нет ответа}"
+  [ "$LOC" = 200 ] || echo "ВНИМАНИЕ: приложение не отвечает на своём порту — смотрите docker compose logs app"
+  echo
+  echo "Осталось направить сюда ваш прокси. Для Caddy:"
+  echo "    ${URL#https://} {"
+  echo "        reverse_proxy 127.0.0.1:$APP_PORT {"
+  echo "            header_up X-Forwarded-Proto https"
+  echo "        }"
+  echo "    }"
+  echo "Признак схемы обязателен: без него ссылки построятся по http и браузер их заблокирует."
+else
+  EXT=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$URL/login" 2>/dev/null)
+  echo "$URL/login -> ${EXT:-нет ответа}"
+  if [ "$EXT" != 200 ]; then
+    echo "ВНИМАНИЕ: снаружи страница пока не открывается."
+    echo "Проверьте: запись DNS указывает на этот сервер, порты 80 и 443 открыты в фаерволе,"
+    echo "и сертификат успел выписаться: docker compose logs caddy | tail -30"
+  fi
 fi
 
 say "Готово"
