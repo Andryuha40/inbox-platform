@@ -9,7 +9,7 @@
     "active": 1,
     "order": 0,
     "providers": [
-        "Modules\Brand\Providers\BrandServiceProvider"
+        "Modules\\Brand\\Providers\\BrandServiceProvider"
     ],
     "aliases": {},
     "files": [

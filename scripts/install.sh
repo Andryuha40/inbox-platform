@@ -61,7 +61,9 @@ else
   DB_PASS=$(rand 28); DB_ROOT=$(rand 28); ADMIN_PASS=$(rand 16)
   if [ "$LOCAL" = 1 ]; then
     SITE=":80"; APP_URL="http://localhost"; HOSTS="localhost,127.0.0.1"; ACME=""
-    ADMIN_EMAIL="admin@localhost"
+    # Не admin@localhost: адрес без домена не проходит проверку, и администратор
+    # тогда не создаётся — при этом в журнале написано, что создался.
+    ADMIN_EMAIL="admin@example.com"
   else
     SITE="https://$DOMAIN"; APP_URL="https://$DOMAIN"; HOSTS="$DOMAIN,localhost,127.0.0.1"; ACME="$EMAIL"
     ADMIN_EMAIL="$EMAIL"
@@ -94,6 +96,28 @@ for i in $(seq 1 60); do
   sleep 5
 done
 [ "$OK" = 1 ] || { echo "СБОЙ: приложение не поднялось. Смотрите: docker compose logs app"; exit 1; }
+
+# Образ заводит администратора сам, но делает это молча и не проверяет результат:
+# адрес, не прошедший проверку, оставляет систему вообще без пользователей,
+# а в журнале всё равно написано «создан». Проверяем сами и при необходимости заводим.
+USERS=$(docker exec -u nginx inbox-app php -r \
+  'require "/www/html/vendor/autoload.php"; $a = require "/www/html/bootstrap/app.php";
+   $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo App\User::count();' 2>/dev/null)
+if [ "${USERS:-0}" = 0 ]; then
+  echo "администратора нет — создаю"
+  A_EMAIL=$(grep '^ADMIN_EMAIL=' .env | cut -d= -f2-)
+  A_PASS=$(grep '^ADMIN_PASS=' .env | cut -d= -f2-)
+  A_FIRST=$(grep '^ADMIN_FIRST_NAME=' .env | cut -d= -f2-)
+  A_LAST=$(grep '^ADMIN_LAST_NAME=' .env | cut -d= -f2-)
+  docker exec -u nginx inbox-app php /www/html/artisan freescout:create-user \
+    --role=admin --firstName="${A_FIRST:-Admin}" --lastName="${A_LAST:-User}" \
+    --email="$A_EMAIL" --password="$A_PASS" --no-interaction 2>&1 | tail -2
+  USERS=$(docker exec -u nginx inbox-app php -r \
+    'require "/www/html/vendor/autoload.php"; $a = require "/www/html/bootstrap/app.php";
+     $a->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap(); echo App\User::count();' 2>/dev/null)
+  [ "${USERS:-0}" = 0 ] && { echo "СБОЙ: администратор не создался — войти будет некем"; exit 1; }
+fi
+echo "пользователей в системе: $USERS"
 
 say "4. Надстройки"
 bash scripts/install-modules.sh || exit 1

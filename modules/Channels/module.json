@@ -9,7 +9,7 @@
     "active": 1,
     "order": 0,
     "providers": [
-        "Modules\Channels\Providers\ChannelsServiceProvider"
+        "Modules\\Channels\\Providers\\ChannelsServiceProvider"
     ],
     "aliases": {},
     "files": [

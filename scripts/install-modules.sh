@@ -14,8 +14,17 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
+# Git Bash на Windows подменяет абсолютные пути в аргументах на windows-овые
+# (/data/scripts превращается в C:/...). На Linux переменная ни на что не влияет,
+# а продукт должно быть можно проверить и на своей машине.
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
+
 APP_CONTAINER="${APP_CONTAINER:-inbox-app}"
 X="docker exec -u nginx ${APP_CONTAINER}"
+# Отдельная форма для команд, которым подаётся поток: без -i docker exec не читает stdin,
+# и распаковка получала пустоту вместо архива.
+XI="docker exec -i -u nginx ${APP_CONTAINER}"
 STAMP=$(date +%Y%m%d-%H%M%S)
 BOOT='require "/www/html/vendor/autoload.php"; $app = require "/www/html/bootstrap/app.php"; $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();'
 
@@ -49,14 +58,15 @@ $X chown -R nginx:www-data /data/scripts 2>/dev/null || true
 for NAME in "${MODULES[@]}"; do
   SRC="modules/$NAME"
   [ -f "$SRC/module.json" ] || { echo "ПРОПУСК $NAME: нет module.json"; continue; }
-  ALIAS=$(grep -oP '"alias"\s*:\s*"\K[^"]+' "$SRC/module.json")
+  # Через sed, а не grep -P: PCRE нет в busybox и в некоторых сборках grep.
+  ALIAS=$(sed -n 's/.*"alias"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SRC/module.json" | head -1)
   TARGET="/data/Modules/$NAME"
   BACKUP="/data/module-backups/$NAME-$STAMP"
 
   echo
   echo "=== $NAME ==="
   # Подготовка: распаковываем во временную папку и проверяем файлы ДО изменений.
-  tar czf - -C modules "$NAME" | $X sh -c "rm -rf /tmp/stage-$NAME && mkdir -p /tmp/stage-$NAME && tar xzf - -C /tmp/stage-$NAME"
+  tar czf - -C modules "$NAME" | $XI sh -c "rm -rf /tmp/stage-$NAME && mkdir -p /tmp/stage-$NAME && tar xzf - -C /tmp/stage-$NAME"
   if $X test -f /data/scripts/lint-module.php; then
     $X php /data/scripts/lint-module.php "/tmp/stage-$NAME/$NAME" || { echo "ОСТАНОВ: ошибки в файлах $NAME"; exit 1; }
   fi
