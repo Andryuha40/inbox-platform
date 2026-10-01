@@ -22,7 +22,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ "$(id -u)" = 0 ] || { echo "ОСТАНОВ: запускать от root (sudo)"; exit 1; }
+# Права root нужны только чтобы поставить Docker. Если он уже есть и пользователь
+# имеет к нему доступ, установка проходит и без sudo — так удобно проверять продукт
+# на своей машине, не раздавая себе лишних прав.
+if ! command -v docker >/dev/null && [ "$(id -u)" != 0 ]; then
+  echo "ОСТАНОВ: Docker не установлен — запустите через sudo, чтобы я мог его поставить"; exit 1
+fi
 if [ "$LOCAL" = 0 ] && [ -z "$DOMAIN" ]; then
   echo "ОСТАНОВ: укажите --domain inbox.example.com или --local"; exit 1
 fi
