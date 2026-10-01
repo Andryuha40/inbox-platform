@@ -50,11 +50,16 @@ class DockController extends Controller
 
         return $this->respond($request, $question, function (Assistant $a) use ($question) {
             $r = $a->ask($question);
-            $note = !empty($r['keywords'])
-                ? 'искал: '.implode(', ', $r['keywords'])
-                    .(!empty($r['want']) ? ', нужно: '.$r['want'] : '')
-                    .', за '.$r['days'].' дн., найдено: '.$r['found']
-                : '';
+            if (($r['want'] ?? '') === 'обзор') {
+                // Широкий вопрос: искали не по словам, а смотрели всё — так и подписываем.
+                $note = 'обзор по всем доступным ящикам за '.$r['days'].' дн., сообщений: '.$r['found'];
+            } else {
+                $note = !empty($r['keywords'])
+                    ? 'искал: '.implode(', ', $r['keywords'])
+                        .(!empty($r['want']) ? ', нужно: '.$r['want'] : '')
+                        .', за '.$r['days'].' дн., найдено: '.$r['found']
+                    : '';
+            }
 
             return ['title' => 'Ответ — '.$a->scopeLabel(), 'note' => $note, 'html' => $r['html']];
         });

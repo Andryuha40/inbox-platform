@@ -134,7 +134,7 @@ try {
     }
     $fake3 = new FakeLlm(function ($kind) use ($word, $first) {
         return $kind === 'mail_question'
-            ? json_encode(['on_topic' => true, 'keywords' => [$word], 'want' => 'телефон', 'days' => 60], JSON_UNESCAPED_UNICODE)
+            ? json_encode(['intent' => 'search', 'keywords' => [$word], 'want' => 'телефон', 'days' => 60], JSON_UNESCAPED_UNICODE)
             : "Нашёл в диалоге [#{$first}].";
     });
     $r = (new Assistant($fake3, $admin))->ask('Что писали про '.$word.'?');
@@ -154,22 +154,38 @@ try {
     $long = str_repeat('текст письма ', 400).'Подпись: тел. 89651788833';
     check(strpos($clip->invoke(new Assistant($fake3, $admin), $long), '89651788833') !== false, 'в длинном письме конец с подписью сохранён');
 
-    echo "5. Посторонний вопрос и вопрос без предмета\n";
+    echo "5. Просьба сочинить текст и непонятный вопрос\n";
     $fake4 = new FakeLlm(function ($kind) {
         return $kind === 'mail_question'
-            ? json_encode(['on_topic' => false, 'keywords' => [], 'want' => '', 'days' => 30])
+            ? json_encode(['intent' => 'generate', 'keywords' => [], 'want' => '', 'days' => 30])
             : 'НЕ ДОЛЖНО ВЫЗЫВАТЬСЯ';
     });
-    $r = (new Assistant($fake4, $admin))->ask('Какая погода в Москве?');
+    $r = (new Assistant($fake4, $admin))->ask('Напиши стихотворение про осень');
     check($fake4->calls === ['mail_question'], 'модель вызвана один раз — только чтобы разобрать вопрос');
-    check(strpos($r['html'], 'рабочей переписке') !== false, 'ответ — фиксированный отказ программы');
+    check(strpos($r['html'], 'не сочиняю') !== false, 'просьба сочинить текст отклонена программой');
     $fake5 = new FakeLlm(function ($kind) {
         return $kind === 'mail_question'
-            ? json_encode(['on_topic' => true, 'keywords' => [], 'want' => 'телефон', 'days' => 60], JSON_UNESCAPED_UNICODE)
+            ? json_encode(['intent' => 'search', 'keywords' => [], 'want' => 'телефон', 'days' => 60], JSON_UNESCAPED_UNICODE)
             : 'НЕ ДОЛЖНО ВЫЗЫВАТЬСЯ';
     });
     $r = (new Assistant($fake5, $admin))->ask('Дай телефон клиента');
     check($fake5->calls === ['mail_question'] && strpos($r['html'], 'Уточните') !== false, 'вопрос без предмета — просьба уточнить, без поиска');
+
+    echo "5б. Широкий вопрос «что нового»\n";
+    // Окно открыто на одном ящике, но обзор обязан смотреть все доступные.
+    $oneMailbox = (int) DB::table('conversations')->where('id', $first)->value('mailbox_id');
+    $fake6 = new FakeLlm(function ($kind) {
+        return $kind === 'mail_question'
+            ? json_encode(['intent' => 'overview', 'keywords' => [], 'want' => '', 'days' => 7])
+            : 'Требует внимания: ничего срочного.';
+    });
+    $r = (new Assistant($fake6, $admin, $oneMailbox))->ask('Чё новенького?');
+    check(count($fake6->calls) === 2, 'широкий вопрос: разбор и ответ, два обращения к модели');
+    check(strpos($fake6->last, 'Область: все доступные сотруднику ящики') !== false,
+        'обзор собирается по всем ящикам, а не по одному открытому');
+    check(strpos($fake6->last, 'ЖДУТ ОТВЕТА:') !== false, 'в обзор попадает переписка без ответа');
+    check(strpos($fake6->last, 'ЗАДАЧИ:') !== false, 'в обзор попадают незакрытые задачи');
+    check($r['want'] === 'обзор', 'ответ помечен как обзор');
 
     echo "6. Стоит открыть\n";
     // В базе есть и настоящие разборы, поэтому проверяем свойства списка, а не его длину.
