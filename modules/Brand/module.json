@@ -1,0 +1,19 @@
+{
+    "name": "Brand",
+    "alias": "brand",
+    "description": "Фирменный вид: название, цвета, логотипы и значок вкладки из настроек",
+    "version": "1.0.0",
+    "author": "Inbox Platform",
+    "requiredAppVersion": "1.8.0",
+    "keywords": [],
+    "active": 1,
+    "order": 0,
+    "providers": [
+        "Modules\Brand\Providers\BrandServiceProvider"
+    ],
+    "aliases": {},
+    "files": [
+        "start.php"
+    ],
+    "requires": []
+}

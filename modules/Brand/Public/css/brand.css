@@ -1,0 +1,184 @@
+/*
+ * Фирменный вид. Цвета приходят из настроек отдельным блоком в <head>
+ * (переменные --brand-*), здесь только то, КУДА они применяются.
+ *
+ * Значения в var(..., запасной) — нейтральный серо-синий: если модуль включён,
+ * а настройки ещё не заданы, вид всё равно остаётся целым.
+ *
+ * Файл подключается последним, поэтому перекрывает стили ядра. Своих правил
+ * раскладки здесь нет — только цвет и логотипы, чтобы обновление ядра ничего не ломало.
+ */
+
+/* ── Верхняя полоса ─────────────────────────────────────────────────────── */
+
+.navbar-default {
+    background-color: var(--brand-header, #1f2933);
+    border-color: var(--brand-header, #1f2933);
+}
+.navbar-default .navbar-nav > li > a {
+    color: #ffffff;
+}
+.navbar-default .navbar-nav > li > a:hover,
+.navbar-default .navbar-nav > li > a:focus,
+.navbar-default .navbar-nav > .active > a,
+.navbar-default .navbar-nav > .active > a:hover,
+.navbar-default .navbar-nav > .active > a:focus,
+.navbar-default .navbar-nav > .open > a,
+.navbar-default .navbar-nav > .open > a:hover,
+.navbar-default .navbar-nav > .open > a:focus {
+    background-color: var(--brand-header-hover, #2c3a46);
+    color: #ffffff;
+}
+.navbar-default .navbar-brand,
+.navbar-default .navbar-brand:hover,
+.navbar-default .navbar-brand.active {
+    background-color: transparent;
+}
+.navbar-default .navbar-brand img {
+    height: 24px;
+    width: auto;
+}
+.navbar-default .navbar-toggle {
+    border-color: var(--brand-accent, #3f6ea8);
+}
+.navbar-default .navbar-toggle .icon-bar {
+    background-color: #ffffff;
+}
+.navbar-default .navbar-toggle:hover,
+.navbar-default .navbar-toggle:focus {
+    background-color: var(--brand-header-hover, #2c3a46);
+}
+
+/* Мобильное меню. Ядро в узкой ширине красит раскрытое меню белым, а полоса у нас
+   тёмная со светлым текстом — без этих правил бургер открывает пустую на вид
+   полосу: белый текст на белом фоне. */
+@media (max-width: 767px) {
+    .navbar-default .navbar-collapse,
+    .navbar-default .navbar-collapse .dropdown-menu {
+        background-color: var(--brand-header, #1f2933);
+        border-color: var(--brand-header-hover, #2c3a46);
+    }
+    .navbar-default .navbar-collapse .divider {
+        background-color: var(--brand-header-hover, #2c3a46);
+    }
+    .navbar-default .navbar-nav > li > a {
+        color: #ffffff;
+    }
+    .navbar-default .navbar-nav .open .dropdown-menu > li > a {
+        color: #dddddd;
+    }
+    .navbar-default .navbar-nav .open .dropdown-menu > li > a:hover,
+    .navbar-default .navbar-nav .open .dropdown-menu > li > a:focus {
+        color: #ffffff;
+        background-color: transparent;
+    }
+}
+
+/* ── Ссылки ─────────────────────────────────────────────────────────────── */
+
+a,
+.text-primary,
+.btn-link,
+.pagination > li > a,
+.pagination > li > span,
+.sidebar-menu > li.menu-link > a,
+.thread-attachments a,
+.customer-contacts .contact-main {
+    color: var(--brand-link, #2f5d8c);
+}
+a:hover,
+a:focus,
+.btn-link:hover,
+.btn-link:focus,
+.customer-contacts .contact-main:hover {
+    color: var(--brand-link-dark, #234a70);
+}
+
+/* ── Кнопки ─────────────────────────────────────────────────────────────── */
+
+.btn-primary,
+.btn-primary:focus {
+    background-color: var(--brand-accent, #3f6ea8);
+    border-color: var(--brand-accent-dark, #2f5586);
+    color: #ffffff;
+}
+.btn-primary:hover,
+.btn-primary:active,
+.btn-primary.active,
+.btn-primary:active:hover,
+.open > .dropdown-toggle.btn-primary {
+    background-color: var(--brand-accent-dark, #2f5586);
+    border-color: var(--brand-accent-dark, #2f5586);
+    color: #ffffff;
+}
+.btn-bordered,
+.btn-bordered:focus {
+    border-color: var(--brand-accent, #3f6ea8);
+    color: var(--brand-accent, #3f6ea8);
+}
+.btn-bordered:hover {
+    background-color: var(--brand-accent, #3f6ea8);
+    border-color: var(--brand-accent, #3f6ea8);
+    color: #ffffff;
+}
+
+/* ── Выделение и отметки ────────────────────────────────────────────────── */
+
+.label-primary,
+.badge-primary,
+.progress-bar {
+    background-color: var(--brand-accent, #3f6ea8);
+}
+.nav-tabs > li.active > a,
+.nav-tabs > li.active > a:hover,
+.nav-tabs > li.active > a:focus {
+    border-bottom-color: var(--brand-accent, #3f6ea8);
+    color: var(--brand-accent, #3f6ea8);
+}
+.sidebar-menu > li.active > a,
+.sidebar-menu > li.active > a:hover {
+    color: var(--brand-accent, #3f6ea8);
+}
+.list-group-item.active,
+.list-group-item.active:hover,
+.list-group-item.active:focus {
+    background-color: var(--brand-accent, #3f6ea8);
+    border-color: var(--brand-accent, #3f6ea8);
+}
+.form-control:focus {
+    border-color: var(--brand-accent, #3f6ea8);
+    box-shadow: none;
+}
+::selection {
+    background: var(--brand-accent-soft, #d6e3f2);
+}
+
+/* ── Страница входа ─────────────────────────────────────────────────────── */
+
+.banner img {
+    height: 56px;
+    width: auto;
+}
+
+/* ── Подвал ─────────────────────────────────────────────────────────────── */
+
+.footer {
+    color: #9a9a9a;
+}
+/* Номер версии для администраторов ядро выводит рядом с подписью, вне фильтра подвала.
+   Он перенесён во вкладку «О программе», поэтому прячем по положению, а не по адресу:
+   своих ссылок в подписи нет, служебная «Переключить URL» у гостей — .in-app-switcher,
+   и её <br> лежит внутри ссылки, поэтому трогаем только прямых потомков. */
+.footer > br,
+.footer > a:not(.in-app-switcher) {
+    display: none;
+}
+/* Подпись прижата к низу страницы, иначе на коротких страницах она висит посреди экрана. */
+#app {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+#app > .footer {
+    margin-top: auto;
+}

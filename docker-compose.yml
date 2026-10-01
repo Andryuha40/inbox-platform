@@ -1,0 +1,159 @@
+# Inbox Platform — общий почтовый ящик, задачи и ИИ-помощник одной командой.
+#
+# Все значения берутся из .env рядом с этим файлом (образец — .env.example).
+# Проверка перед первым стартом:
+#   docker compose config      # синтаксис и подстановка переменных
+#   docker compose up -d && docker compose logs -f app
+#
+# Антивирус для вложений выключен по умолчанию: ему нужно около гигабайта памяти.
+# Включается профилем:  docker compose --profile antivirus up -d
+
+name: inbox-platform
+
+services:
+
+  # ── Единственный контейнер с публичными портами ──────────────────────────
+  # Он же получает и продлевает сертификат Let's Encrypt, если SITE_ADDRESS —
+  # это домен (https://example.com). Для локального запуска ставят ":80".
+  caddy:
+    image: caddy:2-alpine
+    container_name: inbox-caddy
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+    environment:
+      SITE_ADDRESS: ${SITE_ADDRESS}
+      ACME_EMAIL: ${ACME_EMAIL:-}
+      MAX_BODY: ${MAX_UPLOAD:-25MB}
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/data:/data
+      - ./caddy/config:/config
+    networks:
+      - proxy
+    depends_on:
+      - app
+
+  # ── Приложение ───────────────────────────────────────────────────────────
+  app:
+    # Версия зафиксирована намеренно. НЕ меняйте на latest: обновление должно быть
+    # осознанным действием со свежей резервной копией перед ним.
+    # Список версий: https://hub.docker.com/r/nfrastack/freescout/tags
+    image: nfrastack/freescout:${APP_VERSION}
+    container_name: inbox-app
+    restart: unless-stopped
+    environment:
+      APP_URL: ${APP_URL}
+
+      DB_TYPE: mariadb
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME}
+      DB_USER: ${DB_USER}
+      DB_PASS: ${DB_PASS}
+
+      # Первичная установка: администратор создаётся при первом запуске.
+      # После установки эти переменные можно убрать из .env.
+      SETUP_TYPE: AUTO
+      ADMIN_EMAIL: ${ADMIN_EMAIL}
+      ADMIN_PASS: ${ADMIN_PASS}
+      ADMIN_FIRST_NAME: ${ADMIN_FIRST_NAME:-Admin}
+      ADMIN_LAST_NAME: ${ADMIN_LAST_NAME:-User}
+
+      # Автообновление при рестарте выключено сознательно: иначе перезапуск
+      # по любой причине может привести к незапланированной миграции базы.
+      ENABLE_AUTO_UPDATE: "FALSE"
+
+      # Планировщик раз в минуту — от него зависит забор почты.
+      # Если письма перестали приходить, проверяйте его первым.
+      SCHEDULER_TYPE: service
+      SCHEDULER_LOG_TYPE: file
+
+      FREESCOUT_APP_TIMEZONE: ${TZ:-Europe/Moscow}
+      FREESCOUT_APP_LOCALE: ${LOCALE:-ru}
+
+      # Laravel отвергает запрос, если Host не в этом списке.
+      FREESCOUT_APP_TRUSTED_HOSTS: ${TRUSTED_HOSTS}
+
+      # Штатные 128M рвутся при разборе письма с крупным вложением: библиотека
+      # держит в памяти сырое тело целиком. На импорте истории это обрыв посреди
+      # ящика, при обычном заборе — потерянное письмо.
+      PHP_MEMORY_LIMIT: ${PHP_MEMORY_LIMIT:-512M}
+
+      # Письму ставится его собственная дата, а не время забора. Для живой почты
+      # разница незаметна, для импорта истории — принципиальна: иначе вся старая
+      # переписка встаёт одним сегодняшним числом в порядке скачивания.
+      FREESCOUT_APP_USE_MAIL_DATE_ON_FETCHING: "true"
+
+      TIMEZONE: ${TZ:-Europe/Moscow}
+    volumes:
+      # /data держит сессии, кэш, вложения, конфиг и установленные модули —
+      # это то, что обязательно попадает в резервную копию.
+      - ./data:/data
+      - ./logs:/logs
+    networks:
+      - proxy
+      - backend
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # ── База данных: наружу не публикуется вообще ────────────────────────────
+  db:
+    image: mariadb:11.4
+    container_name: inbox-db
+    restart: unless-stopped
+    # ports: намеренно отсутствует. Доступ только из внутренней сети backend.
+    # Docker пишет правила в iptables в обход ufw, поэтому проброшенный порт
+    # оказался бы открыт наружу вопреки фаерволу.
+    environment:
+      MARIADB_DATABASE: ${DB_NAME}
+      MARIADB_USER: ${DB_USER}
+      MARIADB_PASSWORD: ${DB_PASS}
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASS}
+      MARIADB_AUTO_UPGRADE: "1"
+    command: >
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --innodb-buffer-pool-size=${DB_BUFFER_POOL:-512M}
+    volumes:
+      - ./db:/var/lib/mysql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  # ── Антивирус для вложений (по желанию) ──────────────────────────────────
+  # Сам хелпдеск вложения не проверяет. Запуск: docker compose --profile antivirus up -d
+  # Проверка идёт по расписанию скриптом scripts/clamscan.sh.
+  clamav:
+    image: clamav/clamav:stable
+    container_name: inbox-clamav
+    restart: unless-stopped
+    profiles: ["antivirus"]
+    volumes:
+      - ./clamav:/var/lib/clamav          # база сигнатур, переживает пересоздание
+      - ./data:/scan:ro                   # вложения только на чтение
+    networks:
+      # Своя сеть с выходом наружу: обновление сигнатур идёт из интернета,
+      # поэтому во внутренней сети backend этот контейнер работать не будет.
+      - egress
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/clamdcheck.sh"]
+      interval: 60s
+      retries: 3
+      start_period: 300s                  # первая загрузка баз идёт долго
+
+networks:
+  proxy:
+    driver: bridge
+  backend:
+    driver: bridge
+    internal: true                        # база отрезана от интернета полностью
+  egress:
+    driver: bridge

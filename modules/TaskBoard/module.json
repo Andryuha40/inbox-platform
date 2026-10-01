@@ -1,0 +1,19 @@
+{
+    "name": "TaskBoard",
+    "alias": "taskboard",
+    "description": "Доска задач: задачи из переписки и вручную",
+    "version": "0.1.0",
+    "author": "Inbox Platform",
+    "requiredAppVersion": "1.8.0",
+    "keywords": [],
+    "active": 1,
+    "order": 0,
+    "providers": [
+        "Modules\\TaskBoard\\Providers\\TaskBoardServiceProvider"
+    ],
+    "aliases": {},
+    "files": [
+        "start.php"
+    ],
+    "requires": []
+}

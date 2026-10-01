@@ -1,0 +1,6 @@
+# Скрипты и код выполняются на Linux: в репозитории держим перевод строки LF,
+# иначе bash на сервере спотыкается о возврат каретки из Windows.
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.jpg binary

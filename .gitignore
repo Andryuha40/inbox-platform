@@ -1,0 +1,15 @@
+# Данные и секреты рабочей установки — в репозиторий не попадают.
+.env
+data/
+db/
+logs/
+clamav/
+caddy/data/
+caddy/config/
+backups/
+
+# Локальные ключи и выгрузки
+*.key
+*.age
+*.pem
+backup-recipient.pub

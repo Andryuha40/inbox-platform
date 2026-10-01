@@ -1,0 +1,19 @@
+{
+    "name": "MailAssistant",
+    "alias": "mailassistant",
+    "description": "ИИ-помощник по почте: сводки и ответы на вопросы по письмам",
+    "version": "0.1.0",
+    "author": "Inbox Platform",
+    "requiredAppVersion": "1.8.0",
+    "keywords": [],
+    "active": 1,
+    "order": 0,
+    "providers": [
+        "Modules\\MailAssistant\\Providers\\MailAssistantServiceProvider"
+    ],
+    "aliases": {},
+    "files": [
+        "start.php"
+    ],
+    "requires": []
+}

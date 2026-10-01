@@ -1,0 +1,1 @@
+<a href="{{ route('taskboard.create', ['conversation_id' => $conversation->id, 'return' => 'conversation']) }}" class="conv-action glyphicon glyphicon-tasks" data-toggle="tooltip" data-placement="bottom" title="Создать задачу" aria-label="Создать задачу" role="button"></a>

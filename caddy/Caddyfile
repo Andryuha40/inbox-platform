@@ -1,0 +1,44 @@
+# Единственная точка входа. Адрес берётся из .env (SITE_ADDRESS):
+#   https://inbox.example.com — сертификат Let's Encrypt получается и продлевается сам
+#   :80                       — локальный запуск без шифрования
+#
+# Caddy подставляет переменные окружения вида {$VAR} при старте, поэтому
+# один и тот же файл годится и для рабочего сервера, и для проверки на ноутбуке.
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	# Загрузка вложений и импорт больших писем.
+	request_body {
+		max_size {$MAX_BODY}
+	}
+
+	header {
+		# Браузер не должен угадывать тип файла: вложение с чужим MIME
+		# не должно исполниться как HTML или скрипт.
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		# Не раскрываем, чем отдаётся.
+		-Server
+	}
+
+	# Признак исходной схемы обязателен: без него приложение построит ссылки
+	# по http, и браузер заблокирует их на защищённой странице.
+	reverse_proxy app:80 {
+		header_up X-Forwarded-Proto {scheme}
+		header_up X-Forwarded-For {remote_host}
+		header_up Host {host}
+	}
+
+	log {
+		output file /data/access.log {
+			roll_size 20mb
+			roll_keep 10
+		}
+	}
+}

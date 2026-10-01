@@ -1,0 +1,19 @@
+{
+    "name": "Channels",
+    "alias": "channels",
+    "description": "Каналы связи кроме почты: общее место для драйверов мессенджеров",
+    "version": "1.0.0",
+    "author": "Inbox Platform",
+    "requiredAppVersion": "1.8.0",
+    "keywords": [],
+    "active": 1,
+    "order": 0,
+    "providers": [
+        "Modules\Channels\Providers\ChannelsServiceProvider"
+    ],
+    "aliases": {},
+    "files": [
+        "start.php"
+    ],
+    "requires": []
+}
