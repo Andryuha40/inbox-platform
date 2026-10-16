@@ -13,6 +13,17 @@ use Modules\Channels\Contracts\ChannelDriver;
  */
 class ChannelRegistry
 {
+    /**
+     * Допустимые коды каналов.
+     *
+     * Поле канала в базе ядра однобайтовое (tinyint unsigned), поэтому больше 255
+     * туда не влезет: код 998 молча превратится в 255, и сообщения разных каналов
+     * смешаются в одной переписке. Нижняя граница — чтобы не столкнуться с каналами
+     * самого ядра и покупных модулей.
+     */
+    const MIN_CODE = 100;
+    const MAX_CODE = 255;
+
     /** @var ChannelDriver[]|null */
     private static $drivers = null;
 
@@ -36,6 +47,12 @@ class ChannelRegistry
                     continue;
                 }
                 $driver = new $class();
+                $code = (int) $class::code();
+                if ($code < self::MIN_CODE || $code > self::MAX_CODE) {
+                    \Log::error('[channels] драйвер '.$class.' объявил код '.$code
+                        .', допустимы '.self::MIN_CODE.'–'.self::MAX_CODE.' — пропущен');
+                    continue;
+                }
                 $key = $driver::key();
                 if (isset($drivers[$key])) {
                     \Log::error('[channels] два драйвера с ключом '.$key.', второй пропущен: '.$class);
