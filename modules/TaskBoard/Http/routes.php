@@ -7,6 +7,9 @@ Route::group([
 ], function () {
     Route::get('/', 'TaskBoardController@index')->name('taskboard.index');
     Route::get('/create', 'TaskBoardController@create')->name('taskboard.create');
+    // Окно «Задача» в разделе «Мессенджеры»: заготовка и сохранение без ухода из чата.
+    Route::get('/quick', 'TaskBoardController@quick')->name('taskboard.quick');
+    Route::post('/quick', 'TaskBoardController@quickStore')->name('taskboard.quick.store');
     Route::post('/', 'TaskBoardController@store')->name('taskboard.store');
     Route::get('/{id}/edit', 'TaskBoardController@edit')->where('id', '[0-9]+')->name('taskboard.edit');
     Route::post('/{id}', 'TaskBoardController@update')->where('id', '[0-9]+')->name('taskboard.update');

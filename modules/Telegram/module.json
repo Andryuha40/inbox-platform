@@ -1,7 +1,7 @@
 {
     "name": "Telegram",
     "alias": "telegram",
-    "description": "Канал Telegram: сообщения боту приходят в общий ящик, ответы уходят обратно",
+    "description": "Канал Telegram: боты, их сообщения приходят в раздел «Мессенджеры», ответы уходят обратно",
     "version": "1.0.0",
     "author": "Inbox Platform",
     "requiredAppVersion": "1.8.0",

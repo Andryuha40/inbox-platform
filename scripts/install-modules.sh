@@ -83,6 +83,10 @@ for NAME in "${MODULES[@]}"; do
   # оставляет его провайдер в кэшах и роняет приложение в 500.
   $X mkdir -p "$TARGET"
   $X sh -c "cp -a '/tmp/stage-$NAME/$NAME'/. '$TARGET'/" || { echo "ОСТАНОВ: файлы не скопированы"; exit 1; }
+  # Код, которого в новой версии нет, убираем: иначе удалённый контроллер или маршрут
+  # продолжает работать на сервере. Трогаем только .php — загруженные картинки
+  # оформления лежат в той же папке и должны остаться.
+  $X sh -c "cd '$TARGET' && find . -name '*.php' | while read -r f; do [ -e '/tmp/stage-$NAME/$NAME/'\"\$f\" ] || { rm -f \"\$f\"; echo \"убран устаревший файл: \$f\"; }; done; find . -depth -type d -empty -not -path './Public*' -delete"
   $X sh -c "rm -rf /tmp/stage-$NAME"
 
   if [ "$FRESH" = 1 ]; then

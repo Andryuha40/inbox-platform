@@ -12,8 +12,8 @@ Route::group([
     'prefix'     => 'channels',
     'namespace'  => 'Modules\Channels\Http\Controllers',
 ], function () {
-    Route::post('/webhook/{key}', 'WebhookController@handle')->name('channels.webhook');
-    Route::get('/webhook/{key}', 'WebhookController@handle');
+    Route::post('/webhook/{key}/{account?}', 'WebhookController@handle')->where('account', '[0-9]+')->name('channels.webhook');
+    Route::get('/webhook/{key}/{account?}', 'WebhookController@handle')->where('account', '[0-9]+');
 });
 
 // Раздел «Мессенджеры» — для сотрудников, с входом и проверкой CSRF, как всё в ядре.
@@ -24,6 +24,11 @@ Route::group([
 ], function () {
     Route::get('/', 'MessengerController@index')->name('channels.messenger');
     Route::get('/poll', 'MessengerController@poll')->name('channels.messenger.poll');
+    // Боты и другие подключения. Права (только администратор) проверяет контроллер.
+    Route::get('/accounts/drivers', 'AccountsController@drivers')->name('channels.accounts.drivers');
+    Route::post('/accounts', 'AccountsController@store')->name('channels.accounts.store');
+    Route::post('/accounts/{id}/disable', 'AccountsController@disable')->where('id', '[0-9]+')->name('channels.accounts.disable');
+    Route::post('/accounts/{id}/enable', 'AccountsController@enable')->where('id', '[0-9]+')->name('channels.accounts.enable');
     Route::get('/{id}', 'MessengerController@index')->where('id', '[0-9]+')->name('channels.messenger.chat');
     Route::post('/{id}/send', 'MessengerController@send')->where('id', '[0-9]+')->name('channels.messenger.send');
     Route::get('/{id}/card', 'MessengerController@card')->where('id', '[0-9]+')->name('channels.messenger.card');

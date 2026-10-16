@@ -3,6 +3,7 @@
 namespace Modules\Channels\Services;
 
 use App\Thread;
+use Modules\Channels\Contracts\ChannelDriver;
 
 /**
  * Отправка ответа сотрудника обратно в канал.
@@ -11,7 +12,9 @@ use App\Thread;
  * действие chat_conversation.send_reply. Драйверу остаётся подписаться одной строкой
  * в своём провайдере:
  *
- *     \Modules\Channels\Services\Outgoing::listen(\Modules\Telegram\TelegramDriver::class);
+ *     \Modules\Channels\Services\Outgoing::listen(\Modules\Telegram\Services\TelegramDriver::class);
+ *
+ * Ответ уходит через того бота, в чьём ящике диалог (у каждого подключения свой ящик).
  *
  * Здесь же решается то, что иначе каждый драйвер решал бы по-своему и забывал:
  * отбор нужных сообщений, превращение разметки в простой текст и — главное —
@@ -64,7 +67,22 @@ class Outgoing
             return;
         }
 
-        self::deliver($driverClass, $conversation, $thread);
+        self::deliver(self::driverFor($driverClass, $conversation), $conversation, $thread);
+    }
+
+    /**
+     * Драйвер того бота, в чьём ящике диалог. Если подключения у ящика нет (бот удалён
+     * из настроек), драйвер работает без подключения — отправка не удастся, и в диалоге
+     * останется заметка: молча потерять ответ хуже.
+     */
+    public static function driverFor(string $driverClass, $conversation): ChannelDriver
+    {
+        $driver = ChannelRegistry::driverForConversation($conversation);
+        if ($driver && get_class($driver) === $driverClass) {
+            return $driver;
+        }
+
+        return new $driverClass();
     }
 
     /**
@@ -77,13 +95,13 @@ class Outgoing
      *
      * @return array ['sent' => bool, 'error' => string]; 'skipped' => true — уже отправлено
      */
-    public static function deliver(string $driverClass, $conversation, $thread): array
+    public static function deliver(ChannelDriver $driver, $conversation, $thread): array
     {
         if ((int) $thread->type !== Thread::TYPE_MESSAGE) {
             // Заметки для коллег и сообщения клиента клиенту не отправляются.
             return ['sent' => false, 'error' => '', 'skipped' => true];
         }
-        if (!self::claim((int) $driverClass::code(), $thread)) {
+        if (!self::claim((int) $driver::code(), $thread)) {
             return ['sent' => false, 'error' => '', 'skipped' => true];
         }
 
@@ -97,20 +115,25 @@ class Outgoing
             $error = 'в ответе нет ни текста, ни файла';
         } else {
             try {
-                $sent = (bool) (new $driverClass())->send($conversation, $text, $files);
-                if (!$sent) {
-                    $error = 'мессенджер не принял сообщение';
+                if (!$driver->account() || !$driver->isConfigured()) {
+                    $sent = false;
+                    $error = 'бот этого чата не подключён — проверьте «Настройки → Каналы»';
+                } else {
+                    $sent = (bool) $driver->send($conversation, $text, $files);
+                    if (!$sent) {
+                        $error = 'мессенджер не принял сообщение';
+                    }
                 }
             } catch (\Throwable $e) {
                 $sent = false;
                 $error = $e->getMessage();
-                \Log::error('[channels] отправка в канал '.$driverClass::key().': '.$e->getMessage());
+                \Log::error('[channels] отправка в канал '.$driver::key().': '.$e->getMessage());
             }
         }
         if (!$sent) {
             // Молчаливая потеря ответа — худшее, что может случиться: сотрудник
             // уверен, что клиент прочитал. Поэтому неудача видна прямо в диалоге.
-            self::note($conversation, $thread, $driverClass::title(), $error);
+            self::note($conversation, $thread, $driver::title(), $error);
         }
 
         return ['sent' => $sent, 'error' => $error];

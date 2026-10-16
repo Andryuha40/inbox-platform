@@ -24,28 +24,10 @@ class Messenger
     /** Подписи, которые приём ставит вместо текста у файла без подписи. */
     const NO_CAPTION = ['Файл без подписи', 'Файлы без подписи'];
 
-    /** Коды подключённых каналов и их ящики: [код => id ящика]. */
-    public static function channelMailboxes(): array
-    {
-        $out = [];
-        try {
-            foreach (ChannelRegistry::all() as $driver) {
-                $mailboxId = (int) $driver->mailboxId();
-                if ($mailboxId) {
-                    $out[(int) $driver::code()] = $mailboxId;
-                }
-            }
-        } catch (\Throwable $e) {
-            \Log::error('[channels] ящики каналов: '.$e->getMessage());
-        }
-
-        return $out;
-    }
-
-    /** Ящики каналов, которые видит сотрудник. */
+    /** Ящики подключений (ботов), которые видит сотрудник. */
     public static function mailboxIdsFor(User $user): array
     {
-        $channel = array_values(array_unique(self::channelMailboxes()));
+        $channel = ChannelRegistry::channelMailboxIds();
         if (!$channel) {
             return [];
         }
@@ -56,11 +38,19 @@ class Messenger
         return array_values(array_intersect($channel, $visible));
     }
 
+    /** Коды установленных каналов — чтобы в ящик бота не затесалось ничего постороннего. */
+    private static function codes(): array
+    {
+        return array_values(array_map(function ($class) {
+            return (int) $class::code();
+        }, ChannelRegistry::classes()));
+    }
+
     /** Чаты из мессенджеров, которые видит сотрудник, — свежие сверху. */
     public static function chats(User $user)
     {
         $mailboxIds = self::mailboxIdsFor($user);
-        $codes = array_keys(self::channelMailboxes());
+        $codes = self::codes();
         if (!$mailboxIds || !$codes) {
             return collect();
         }
@@ -75,6 +65,40 @@ class Messenger
             ->get();
     }
 
+    /**
+     * Боты и мессенджеры для левой колонки: только те, чьи ящики сотрудник видит.
+     *
+     * @param \Illuminate\Support\Collection|null $chats чтобы посчитать «ждут ответа»
+     */
+    public static function accountsFor(User $user, $chats = null): array
+    {
+        $visible = self::mailboxIdsFor($user);
+        $waiting = [];
+        foreach ($chats ?: [] as $c) {
+            if (self::isWaiting($c)) {
+                $waiting[(int) $c->mailbox_id] = ($waiting[(int) $c->mailbox_id] ?? 0) + 1;
+            }
+        }
+
+        $out = [];
+        foreach (ChannelRegistry::accounts() as $a) {
+            if (!in_array((int) $a->mailbox_id, $visible, true)) {
+                continue;
+            }
+            $class = ChannelRegistry::classes()[$a->driver] ?? null;
+            $out[] = [
+                'id'      => (int) $a->id,
+                'driver'  => (string) $a->driver,
+                'channel' => $class ? $class::title() : $a->driver,
+                'name'    => (string) $a->name,
+                'active'  => (bool) $a->active,
+                'waiting' => $waiting[(int) $a->mailbox_id] ?? 0,
+            ];
+        }
+
+        return $out;
+    }
+
     /** Ждёт ли чат ответа: последним написал клиент, а диалог не закрыт. */
     public static function isWaiting(Conversation $c): bool
     {
@@ -86,7 +110,7 @@ class Messenger
     public static function waitingCount(User $user): int
     {
         $mailboxIds = self::mailboxIdsFor($user);
-        $codes = array_keys(self::channelMailboxes());
+        $codes = self::codes();
         if (!$mailboxIds || !$codes) {
             return 0;
         }
@@ -112,9 +136,12 @@ class Messenger
             $last = self::lastMessages([(int) $c->id]);
         }
         $lastThread = $last[(int) $c->id] ?? null;
+        $account = ChannelRegistry::accountForMailbox((int) $c->mailbox_id);
 
         return [
             'id'      => (int) $c->id,
+            'account' => $account ? (int) $account->id : null,
+            'bot'     => $account ? (string) $account->name : '',
             'name'    => $name !== '' ? $name : 'Клиент',
             'channel' => $driver ? $driver::title() : 'Мессенджер',
             'preview' => self::previewOf($lastThread),

@@ -6,10 +6,11 @@ use App\Conversation;
 use GuzzleHttp\Client;
 use Illuminate\Http\Request;
 use Modules\Channels\Contracts\ChannelDriver;
-use Modules\Channels\Services\ChannelSettings;
+use Modules\Channels\Contracts\HasAccount;
 
 /**
- * Канал Telegram: клиенты пишут боту, переписка попадает в общий ящик.
+ * Канал Telegram: клиенты пишут боту, переписка попадает в раздел «Мессенджеры».
+ * Ботов может быть несколько: каждый — отдельное подключение со своим токеном и ящиком.
  *
  * Бот видит только то, что написали ему самому. Чтобы в систему попадали сообщения,
  * адресованные личному аккаунту, бота нужно подключать к аккаунту в режиме
@@ -18,6 +19,11 @@ use Modules\Channels\Services\ChannelSettings;
  */
 class TelegramDriver implements ChannelDriver
 {
+    use HasAccount;
+
+    /** Текст последней ошибки Telegram — чтобы сказать человеку причину, а не «не вышло». */
+    private $lastError = '';
+
     const KEY = 'telegram';
 
     /** Код канала: в допустимых границах 100–255 (поле в базе однобайтовое). */
@@ -43,19 +49,130 @@ class TelegramDriver implements ChannelDriver
         return 'Telegram';
     }
 
-    public static function token(): string
+    public static function accountNoun(): string
     {
-        return ChannelSettings::secret(self::KEY, 'token');
+        return 'бот';
+    }
+
+    public static function accountFields(): array
+    {
+        return [
+            [
+                'name'        => 'token',
+                'label'       => 'Токен бота',
+                'secret'      => true,
+                'placeholder' => '123456789:AA...',
+                'help'        => 'Выдаёт @BotFather в Telegram: команда /newbot (новый бот) или /token (существующий). '
+                    .'Хранится зашифрованным и обратно не показывается.',
+            ],
+            [
+                'name'  => 'takeover',
+                'label' => 'Бот уже подключён к другой системе — забрать его сюда',
+                'type'  => 'checkbox',
+                'help'  => 'У бота Telegram один адрес для сообщений. Если бот уже работает в другом месте '
+                    .'(n8n, другой сервис), после подключения сообщения пойдут только сюда.',
+            ],
+        ];
+    }
+
+    /** Токен бота этого подключения. */
+    public function token(): string
+    {
+        return $this->account ? $this->account->secret('token') : '';
     }
 
     public function isConfigured(): bool
     {
-        return self::token() !== '' && $this->mailboxId() > 0;
+        return $this->token() !== '';
     }
 
-    public function mailboxId(): ?int
+    public function prepare(array $input): string
     {
-        return (int) ChannelSettings::get(self::KEY, 'mailbox_id', '0') ?: null;
+        $token = trim((string) ($input['token'] ?? ''));
+        // Токен выглядит как «123456789:AA...». Проверяем сразу, иначе канал будет молча
+        // не работать, а причина выяснится через неделю.
+        if (!preg_match('/^\d{6,}:[A-Za-z0-9_\-]{20,}$/', $token)) {
+            throw new \RuntimeException('Токен не похож на выданный @BotFather: он выглядит как 123456789:AA…');
+        }
+        $this->account->setSecret('token', $token);
+
+        $me = $this->call('getMe');
+        if (!$me || empty($me['result']['id'])) {
+            throw new \RuntimeException('Telegram не узнал этот токен'
+                .($this->lastError !== '' ? ': '.$this->lastError : '').'. Проверьте, что скопировали его целиком.');
+        }
+        $username = (string) ($me['result']['username'] ?? '');
+        $this->account->setSetting('identity', (string) $me['result']['id']);
+        $this->account->setSetting('username', $username);
+
+        // У бота один адрес для сообщений. Молча перенастроить бота, который уже работает
+        // в другой системе, значит тихо оставить ту систему без сообщений.
+        $info = $this->call('getWebhookInfo');
+        $current = (string) ($info['result']['url'] ?? '');
+        if ($current !== '' && empty($input['takeover'])) {
+            $host = parse_url($current, PHP_URL_HOST) ?: $current;
+            throw new \RuntimeException('@'.$username.' уже получает сообщения в другой системе ('.$host.'). '
+                .'Если его нужно перенести сюда — отметьте «забрать его сюда».');
+        }
+
+        return $username !== '' ? '@'.$username : (string) ($me['result']['first_name'] ?? 'Telegram-бот');
+    }
+
+    /** Сказать Telegram, куда слать сообщения. Секрет передаётся тем же вызовом. */
+    public function connect(): void
+    {
+        $result = $this->call('setWebhook', [
+            'url'             => $this->account->webhookUrl(),
+            'secret_token'    => $this->account->webhookSecret(),
+            // Нас интересуют только сообщения: лишние обновления — лишняя нагрузка.
+            'allowed_updates' => json_encode(['message']),
+            // Старые необработанные обновления при переподключении не нужны:
+            // иначе после паузы в переписку разом упадёт всё, что копилось.
+            'drop_pending_updates' => 'true',
+        ]);
+        if ($result === null) {
+            throw new \RuntimeException('Telegram не принял адрес системы'
+                .($this->lastError !== '' ? ': '.$this->lastError : '')
+                .'. Система должна быть открыта снаружи по https.');
+        }
+    }
+
+    public function disconnect(): void
+    {
+        $this->call('deleteWebhook', ['drop_pending_updates' => 'false']);
+    }
+
+    /** Состояние спрашиваем у самого Telegram: запись в базе могла разойтись с ним. */
+    public function status(): array
+    {
+        if (!$this->isConfigured()) {
+            return ['ok' => false, 'text' => 'нет токена', 'details' => []];
+        }
+        $info = $this->call('getWebhookInfo');
+        if (!$info) {
+            return ['ok' => false, 'text' => 'Telegram не отвечает'.($this->lastError !== '' ? ': '.$this->lastError : ''), 'details' => []];
+        }
+        $live = (string) ($info['result']['url'] ?? '');
+        $details = [];
+        if (!empty($info['result']['last_error_message'])) {
+            $details['Последняя ошибка'] = (string) $info['result']['last_error_message'];
+        }
+        if (!empty($info['result']['pending_update_count'])) {
+            $details['Ждут доставки'] = (string) $info['result']['pending_update_count'];
+        }
+        // Старый адрес без номера подключения тоже наш — бот, подключённый до появления
+        // нескольких ботов, работает через него.
+        $ours = [$this->account->webhookUrl(), rtrim((string) config('app.url'), '/').'/channels/webhook/'.self::KEY];
+        if ($live !== '' && in_array($live, $ours, true)) {
+            return ['ok' => true, 'text' => 'подключён', 'details' => $details];
+        }
+        if ($live !== '') {
+            $details['Адрес сейчас'] = $live;
+
+            return ['ok' => false, 'text' => 'бот получает сообщения в другой системе', 'details' => $details];
+        }
+
+        return ['ok' => false, 'text' => 'не подключён — сообщения в систему не идут', 'details' => $details];
     }
 
     /**
@@ -65,7 +182,7 @@ class TelegramDriver implements ChannelDriver
      */
     public function verify(Request $request): bool
     {
-        $secret = ChannelSettings::webhookSecret(self::KEY);
+        $secret = $this->account ? $this->account->secret('webhook_secret') : '';
         $got = (string) $request->header('X-Telegram-Bot-Api-Secret-Token');
 
         return $secret !== '' && $got !== '' && hash_equals($secret, $got);
@@ -114,7 +231,7 @@ class TelegramDriver implements ChannelDriver
     public function send(Conversation $conversation, string $text, array $attachments = []): bool
     {
         $chatId = (string) (optional($conversation->customer)->channel_id ?? '');
-        if ($chatId === '' || self::token() === '') {
+        if ($chatId === '' || $this->token() === '') {
             return false;
         }
 
@@ -132,7 +249,7 @@ class TelegramDriver implements ChannelDriver
             try {
                 $sent = $this->upload($chatId, $attachment);
             } catch (\Throwable $e) {
-                \Log::error('[telegram] вложение в ответе: '.self::redact($e->getMessage()));
+                \Log::error('[telegram] вложение в ответе: '.$this->redact($e->getMessage()));
                 $sent = false;
             }
             $ok = $ok && $sent;
@@ -213,11 +330,11 @@ class TelegramDriver implements ChannelDriver
             return null;
         }
         try {
-            $response = $this->client()->get(self::API.'/file/bot'.self::token().'/'.$path);
+            $response = $this->client()->get(self::API.'/file/bot'.$this->token().'/'.$path);
 
             return (string) $response->getBody();
         } catch (\Throwable $e) {
-            \Log::error('[telegram] скачивание файла: '.self::redact($e->getMessage()));
+            \Log::error('[telegram] скачивание файла: '.$this->redact($e->getMessage()));
 
             return null;
         }
@@ -253,7 +370,7 @@ class TelegramDriver implements ChannelDriver
     private function post(string $method, string $chatId, string $field, string $content, string $name): bool
     {
         try {
-            $response = $this->client()->post(self::API.'/bot'.self::token().'/'.$method, [
+            $response = $this->client()->post(self::API.'/bot'.$this->token().'/'.$method, [
                 'multipart' => [
                     ['name' => 'chat_id', 'contents' => $chatId],
                     ['name' => $field, 'contents' => $content, 'filename' => $name],
@@ -262,11 +379,11 @@ class TelegramDriver implements ChannelDriver
             if ($response->getStatusCode() === 200) {
                 return true;
             }
-            \Log::error('[telegram] '.$method.': '.self::redact((string) $response->getBody()));
+            \Log::error('[telegram] '.$method.': '.$this->redact((string) $response->getBody()));
 
             return false;
         } catch (\Throwable $e) {
-            \Log::error('[telegram] '.$method.': '.self::redact($e->getMessage()));
+            \Log::error('[telegram] '.$method.': '.$this->redact($e->getMessage()));
 
             return false;
         }
@@ -277,9 +394,9 @@ class TelegramDriver implements ChannelDriver
      * содержит токен целиком, а текст сетевой ошибки — этот адрес: без очистки токен,
      * то есть полный доступ к боту, оседал бы в журнале приложения.
      */
-    public static function redact(string $text): string
+    public function redact(string $text): string
     {
-        $token = self::token();
+        $token = $this->token();
 
         return $token !== '' ? str_replace($token, '<токен>', $text) : $text;
     }
@@ -287,23 +404,26 @@ class TelegramDriver implements ChannelDriver
     /** Вызов метода Telegram. Возвращает разобранный ответ или null при неудаче. */
     public function call(string $method, array $params = []): ?array
     {
-        if (self::token() === '') {
+        $this->lastError = '';
+        if ($this->token() === '') {
             return null;
         }
         try {
-            $response = $this->client()->post(self::API.'/bot'.self::token().'/'.$method, [
+            $response = $this->client()->post(self::API.'/bot'.$this->token().'/'.$method, [
                 'form_params' => $params,
             ]);
             $data = json_decode((string) $response->getBody(), true);
             if (!is_array($data) || empty($data['ok'])) {
-                \Log::error('[telegram] '.$method.': '.self::redact((string) json_encode($data, JSON_UNESCAPED_UNICODE)));
+                $this->lastError = (string) ($data['description'] ?? ('ответ '.$response->getStatusCode()));
+                \Log::error('[telegram] '.$method.': '.$this->redact((string) json_encode($data, JSON_UNESCAPED_UNICODE)));
 
                 return null;
             }
 
             return $data;
         } catch (\Throwable $e) {
-            \Log::error('[telegram] '.$method.': '.self::redact($e->getMessage()));
+            $this->lastError = 'нет связи с Telegram';
+            \Log::error('[telegram] '.$method.': '.$this->redact($e->getMessage()));
 
             return null;
         }

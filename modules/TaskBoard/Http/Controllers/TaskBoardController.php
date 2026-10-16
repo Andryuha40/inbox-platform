@@ -126,6 +126,78 @@ class TaskBoardController extends Controller
         return redirect()->route('taskboard.index');
     }
 
+    /**
+     * Задачи по диалогу и заготовка новой — для окна «Задача» в разделе «Мессенджеры»,
+     * чтобы ставить задачу, не уходя из чата. thread_id — задача из конкретного сообщения.
+     */
+    public function quick(Request $request)
+    {
+        $user = auth()->user();
+        $conversationId = (int) $request->get('conversation_id');
+        if (!$conversationId || !TaskBoard::canUseConversation($user, $conversationId)) {
+            abort(403);
+        }
+        $threadId = (int) $request->get('thread_id');
+        $draft = $threadId
+            ? TaskBoard::draftFromThread($conversationId, $threadId)
+            : TaskBoard::draftFromConversation($conversationId);
+
+        return response()->json([
+            'draft'   => $draft + ['title' => '', 'description' => ''],
+            'columns' => array_map(function ($c) {
+                return ['id' => (int) $c->id, 'name' => (string) $c->name, 'done' => (bool) $c->is_done];
+            }, TaskBoard::columns()),
+            'users'   => TaskBoard::users()->map(function ($u) {
+                return ['id' => (int) $u->id, 'name' => trim($u->getFullName())];
+            })->values()->all(),
+            'me'      => (int) $user->id,
+            'tasks'   => $this->tasksOf($user, $conversationId),
+            'board'   => route('taskboard.index'),
+        ]);
+    }
+
+    public function quickStore(Request $request)
+    {
+        $user = auth()->user();
+        $conversationId = (int) $request->input('conversation_id');
+        if (!$conversationId || !TaskBoard::canUseConversation($user, $conversationId)) {
+            abort(403);
+        }
+        $data = $this->validated($request);
+        \DB::table('kanban_tasks')->insert($data + [
+            'conversation_id' => $conversationId,
+            'position'        => TaskBoard::nextPosition($data['column_id']),
+            'source'          => 'conversation',
+            'created_by'      => $user->id,
+            'done_at'         => TaskBoard::isDoneColumn($data['column_id']) ? now() : null,
+            'created_at'      => now(),
+            'updated_at'      => now(),
+        ]);
+
+        return response()->json(['ok' => true, 'tasks' => $this->tasksOf($user, $conversationId)]);
+    }
+
+    private function tasksOf($user, int $conversationId): array
+    {
+        return TaskBoard::visible($user)
+            ->where('k.conversation_id', $conversationId)
+            ->join('kanban_columns as col', 'col.id', '=', 'k.column_id')
+            ->addSelect('col.name as column_name', 'col.is_done as column_done')
+            ->orderBy('k.id')
+            ->get()
+            ->map(function ($t) {
+                return [
+                    'id'       => (int) $t->id,
+                    'title'    => (string) $t->title,
+                    'column'   => (string) $t->column_name,
+                    'done'     => (bool) $t->column_done,
+                    'assignee' => (string) $t->assignee_name,
+                    'due'      => $t->due_date ? date('d.m.Y', strtotime($t->due_date)) : '',
+                    'url'      => route('taskboard.edit', ['id' => $t->id]),
+                ];
+            })->values()->all();
+    }
+
     /** Перенос карточки мышью. Отвечает JSON, чтобы доска не перезагружалась. */
     public function move(Request $request, $id)
     {

@@ -23,6 +23,9 @@ use App\Conversation;
 use App\Thread;
 use Illuminate\Support\Facades\DB;
 use Modules\Channels\Contracts\ChannelDriver;
+use Modules\Channels\Contracts\HasAccount;
+use Modules\Channels\Services\Accounts;
+use Modules\Channels\Services\ChannelRegistry;
 use Modules\Channels\Services\Intake;
 use Modules\Channels\Services\Messenger;
 use Modules\Channels\Services\Outgoing;
@@ -30,17 +33,42 @@ use Modules\Channels\Services\Outgoing;
 /** Проверочный драйвер: отправка всегда не удаётся — это и проверяем. */
 class SelftestFailingDriver implements ChannelDriver
 {
+    use HasAccount;
+
     public static $sent = 0;
     public static $files = 0;
     public static $text = null;
+    public static $connected = 0;
+    public static $disconnected = 0;
+    /** Мессенджер не принимает адрес — так проверяется откат добавления. */
+    public static $refuseConnect = false;
 
     public static function code(): int { return 199; }   // в допустимых границах 100–255
     public static function key(): string { return 'selftest'; }
     public static function title(): string { return 'Проверочный канал'; }
-    public function isConfigured(): bool { return true; }
-    public function mailboxId(): ?int { return null; }
+    public static function accountNoun(): string { return 'бот'; }
+    public static function accountFields(): array { return [['name' => 'token', 'label' => 'Токен', 'secret' => true]]; }
+    public function isConfigured(): bool { return $this->account && $this->account->secret('token') !== ''; }
     public function verify(\Illuminate\Http\Request $request): bool { return true; }
     public function receive(\Illuminate\Http\Request $request): ?array { return null; }
+    public function status(): array { return ['ok' => true, 'text' => 'подключён', 'details' => []]; }
+    public function disconnect(): void { self::$disconnected++; }
+
+    public function prepare(array $input): string
+    {
+        $this->account->setSecret('token', (string) ($input['token'] ?? ''));
+        $this->account->setSetting('identity', (string) ($input['token'] ?? ''));
+
+        return '@selftest_'.substr(md5((string) ($input['token'] ?? '')), 0, 6).'_bot';
+    }
+
+    public function connect(): void
+    {
+        if (self::$refuseConnect) {
+            throw new \RuntimeException('мессенджер не принял адрес');
+        }
+        self::$connected++;
+    }
 
     public function send(Conversation $conversation, string $text, array $attachments = []): bool
     {
@@ -67,15 +95,57 @@ $check = function ($ok, $text) use (&$fails) {
 };
 
 $code = SelftestFailingDriver::code();
-$mailboxId = (int) \App\Mailbox::orderBy('id')->value('id');
 $externalId = 'selftest-'.uniqid();
 $created = [];
+$mailboxId = 0;
+$account = null;
+$usersBefore = \App\User::count();
+
+// Проверочный драйвер объявляет себя так же, как настоящий.
+\Eventy::addFilter('channels.drivers', function ($drivers) {
+    $drivers[] = SelftestFailingDriver::class;
+
+    return $drivers;
+}, 20, 1);
+ChannelRegistry::forget();
 
 try {
-    if (!$mailboxId) {
-        echo "ОСТАНОВ: в системе нет ни одного ящика\n";
-        exit(1);
+    echo "0. Подключение бота\n";
+    $admin = \App\User::where('role', \App\User::ROLE_ADMIN)->orderBy('id')->first();
+    $token = 'selftest-'.uniqid();
+    $account = Accounts::create('selftest', ['token' => $token], true, $admin);
+    $mailboxId = (int) $account->mailbox_id;
+    $mailbox = \App\Mailbox::find($mailboxId);
+    $check($account->exists && $mailbox && SelftestFailingDriver::$connected === 1,
+        'бот подключён, заведён служебный ящик «'.($mailbox ? $mailbox->name : '?').'»');
+    $active = \App\User::where('status', \App\User::STATUS_ACTIVE)->count();
+    $check($mailbox && $mailbox->users()->count() === $active, 'бот открыт всем сотрудникам: '.($mailbox ? $mailbox->users()->count() : 0).' из '.$active);
+    $check(strpos($account->webhookUrl(), '/channels/webhook/selftest/'.$account->id) !== false, 'у бота свой адрес вебхука');
+    $check($account->secret('token') === $token && strpos((string) $account->secrets, $token) === false,
+        'токен хранится зашифрованным');
+
+    $dup = null;
+    try {
+        Accounts::create('selftest', ['token' => $token], true, $admin);
+    } catch (\RuntimeException $e) {
+        $dup = $e->getMessage();
     }
+    $check($dup !== null && mb_strpos($dup, 'уже подключён') !== false, 'тот же бот второй раз не подключается');
+
+    SelftestFailingDriver::$refuseConnect = true;
+    $boxesBefore = \App\Mailbox::count();
+    $refused = null;
+    try {
+        Accounts::create('selftest', ['token' => $token.'-2'], true, $admin);
+    } catch (\RuntimeException $e) {
+        $refused = $e->getMessage();
+    }
+    SelftestFailingDriver::$refuseConnect = false;
+    $check($refused !== null && \App\Mailbox::count() === $boxesBefore
+        && \Modules\Channels\Entities\ChannelAccount::where('driver', 'selftest')->count() === 1,
+        'мессенджер не принял адрес — ни ящика, ни подключения не осталось');
+    $check(SelftestFailingDriver::$disconnected === 0,
+        'чужой вебхук бота не тронут, раз мы его не подключили');
 
     echo "1. Приём сообщения с вложением\n";
     $png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==');
@@ -220,7 +290,7 @@ try {
     // тот же ответ ещё раз. Второй раз он уйти не должен.
     SelftestFailingDriver::$sent = 0;
     Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), $history);
-    $again = Outgoing::deliver(SelftestFailingDriver::class, $c->fresh(), $latest);
+    $again = Outgoing::deliver(Outgoing::driverFor(SelftestFailingDriver::class, $c), $c->fresh(), $latest);
     $check(SelftestFailingDriver::$sent === 0 && !empty($again['skipped']),
         'повторная отправка того же ответа отсечена');
     // «Отменить» в почтовом окне: за 15 секунд ответ снова стал черновиком.
@@ -249,14 +319,17 @@ try {
         'в списке чатов видно начало последнего сообщения: '.$chat['preview']);
 
     echo "4е. Почта отдельно, мессенджеры отдельно\n";
-    $channelBoxes = array_values(Messenger::channelMailboxes());
+    $channelBoxes = ChannelRegistry::channelMailboxIds();
     $menu = \Eventy::filter('menu.mailboxes', \App\Mailbox::all());
     $dash = \Eventy::filter('dashboard.mailboxes', \App\Mailbox::all());
     $leak = $menu->pluck('id')->merge($dash->pluck('id'))->map(function ($id) { return (int) $id; })
         ->intersect($channelBoxes)->count();
-    $check($leak === 0, $channelBoxes
-        ? 'ящики каналов убраны из меню «Ящик» и с панели'
-        : 'каналы не подключены — скрывать нечего');
+    $check($leak === 0 && in_array($mailboxId, $channelBoxes, true), 'ящики ботов убраны из меню «Ящик» и с панели');
+    $accs = Messenger::accountsFor($admin, Messenger::chats($admin));
+    $mine = array_values(array_filter($accs, function ($a) use ($account) { return $a['id'] === (int) $account->id; }));
+    $check($mine && $mine[0]['name'] === $account->name, 'бот есть в левой колонке раздела');
+    $chatRow = Messenger::chatData($c->fresh());
+    $check($chatRow['account'] === (int) $account->id && $chatRow['bot'] === $account->name, 'у чата указан его бот');
 
     echo "5. Чужой канал драйвер не трогает\n";
     SelftestFailingDriver::$sent = 0;
@@ -301,6 +374,14 @@ try {
         optional(\App\Mailbox::find($id))->updateFoldersCounters();
     }
     DB::table('channel_messages')->where('channel', $code)->delete();
+    foreach (\Modules\Channels\Entities\ChannelAccount::where('driver', 'selftest')->get() as $a) {
+        // Не $mailbox->delete(): ядро при этом удаляет всех сотрудников с доступом к ящику.
+        $box = \App\Mailbox::find($a->mailbox_id);
+        if ($box) {
+            Accounts::deleteMailbox($box);
+        }
+        $a->delete();
+    }
     // Первый канал клиента ядро хранит в его карточке, а не в таблице связей,
     // поэтому ищем в обоих местах — иначе проверочные клиенты копились бы в базе.
     $ids = array_unique(array_merge(
@@ -309,8 +390,11 @@ try {
     ));
     DB::table('customer_channel')->where('channel', $code)->delete();
     DB::table('customers')->whereIn('id', $ids)->delete();
-    $left = Conversation::where('channel', $code)->count() + DB::table('customers')->where('channel', $code)->count();
+    $left = Conversation::where('channel', $code)->count() + DB::table('customers')->where('channel', $code)->count()
+        + \Modules\Channels\Entities\ChannelAccount::where('driver', 'selftest')->count()
+        + ($mailboxId ? \App\Mailbox::where('id', $mailboxId)->count() : 0);
     $check($left === 0, 'проверочные данные удалены, осталось: '.$left);
+    $check(\App\User::count() === $usersBefore, 'сотрудники на месте: '.\App\User::count().' из '.$usersBefore);
 } catch (\Throwable $e) {
     echo "  СБОЙ  — уборка: ", mb_substr($e->getMessage(), 0, 200), PHP_EOL;
     $fails++;

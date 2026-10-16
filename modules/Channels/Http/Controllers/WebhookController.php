@@ -20,17 +20,26 @@ use Modules\Channels\Services\Intake;
  */
 class WebhookController extends Controller
 {
-    public function handle(Request $request, string $key)
+    public function handle(Request $request, string $key, $account = null)
     {
-        $driver = ChannelRegistry::find($key);
+        // Подключение — из адреса. Старый адрес без номера (до появления нескольких
+        // ботов) ведёт на первое подключение драйвера: бот, настроенный тогда, работает дальше.
+        $acc = null;
+        foreach (ChannelRegistry::accounts() as $a) {
+            if ($a->driver === $key && ($account === null || (int) $a->id === (int) $account)) {
+                $acc = $a;
+                break;
+            }
+        }
+        $driver = $acc ? ChannelRegistry::driverFor($acc) : null;
         if (!$driver) {
-            // Ни одного драйвера с таким ключом: отвечаем 404 без подробностей —
-            // перебирать ключи снаружи не должно быть удобно.
+            // Ни драйвера, ни подключения: отвечаем 404 без подробностей —
+            // перебирать адреса снаружи не должно быть удобно.
             abort(404);
         }
 
         if (!$driver->verify($request)) {
-            \Log::warning('[channels] отклонён запрос к каналу '.$key.' с адреса '.$request->ip());
+            \Log::warning('[channels] отклонён запрос к каналу '.$key.'/'.$acc->id.' с адреса '.$request->ip());
             abort(403);
         }
 
@@ -49,11 +58,17 @@ class WebhookController extends Controller
             return response()->json(['ok' => true]);
         }
 
-        $mailboxId = (int) $driver->mailboxId();
+        $mailboxId = (int) $acc->mailbox_id;
         if (!$mailboxId) {
-            \Log::error('[channels] канал '.$key.' не привязан к ящику — сообщение оставлено мессенджеру до настройки');
+            \Log::error('[channels] у подключения '.$key.'/'.$acc->id.' нет ящика — сообщение оставлено мессенджеру до настройки');
 
             return response()->json(['ok' => false], 503);
+        }
+
+        // Номера сообщений у разных ботов совпадают: у каждого бота свой счёт. Без номера
+        // подключения второе «сообщение №42» считалось бы повтором первого и пропадало.
+        if ((string) ($message['external_message_id'] ?? '') !== '') {
+            $message['external_message_id'] = $acc->id.':'.$message['external_message_id'];
         }
 
         try {

@@ -4,7 +4,8 @@
 
 @section('content')
 @php
-    $chTasks = \Route::has('taskboard.create');
+    // Задачи ставятся прямо из чата, если стоит модуль доски задач.
+    $chTasks = \Route::has('taskboard.quick');
 @endphp
 <style>
     /* Свой display у блоков перебивает атрибут hidden — возвращаем ему силу. */
@@ -14,7 +15,20 @@
     /* Список чатов */
     .ch-side { flex: 0 0 320px; max-width: 320px; border-right: 1px solid #e3e8eb; display: flex; flex-direction: column; background: #f7f9fa; }
     .ch-side-head { padding: 12px 12px 8px; }
-    .ch-side-title { font-size: 18px; font-weight: 600; color: #2a3b47; margin-bottom: 8px; }
+    .ch-side-titlebar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+    .ch-side-title { font-size: 18px; font-weight: 600; color: #2a3b47; }
+    .ch-add { border: 0; background: var(--brand-accent, #3f6ea8); color: #fff; border-radius: 14px; font-size: 12px; padding: 4px 11px; }
+    .ch-add:hover { background: var(--brand-accent-dark, #2f5586); }
+
+    /* Выбор бота и мессенджера */
+    .ch-sources { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+    .ch-src { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; border: 1px solid #d5dde3; background: #fff; border-radius: 14px; padding: 3px 10px; font-size: 12px; color: #4d5d6a; cursor: pointer; }
+    .ch-src:hover { border-color: #b9c4cd; }
+    .ch-src.ch-on { background: #dfe8f1; border-color: var(--brand-accent, #3f6ea8); color: #2f5586; font-weight: 600; }
+    .ch-src.ch-off { opacity: .6; }
+    .ch-src svg { width: 13px; height: 13px; fill: currentColor; flex-shrink: 0; }
+    .ch-src-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 160px; }
+    .ch-src-count { background: var(--brand-accent, #3f6ea8); color: #fff; border-radius: 8px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 600; }
     .ch-search { width: 100%; border: 1px solid #d5dde3; border-radius: 16px; padding: 6px 12px; outline: none; background: #fff; }
     .ch-search:focus { border-color: var(--brand-accent, #3f6ea8); }
     .ch-list { flex: 1; overflow-y: auto; }
@@ -93,6 +107,27 @@
     .ch-emoji { position: absolute; bottom: 54px; left: 10px; width: 320px; max-width: calc(100% - 20px); height: 230px; overflow-y: auto; background: #fff; border: 1px solid #d5dde3; border-radius: 10px; box-shadow: 0 4px 16px rgba(0,0,0,.12); padding: 6px; z-index: 5; display: grid; grid-template-columns: repeat(8, 1fr); }
     .ch-emoji button { border: 0; background: none; font-size: 22px; line-height: 34px; padding: 0; border-radius: 6px; cursor: pointer; }
     .ch-emoji button:hover { background: #eef2f5; }
+    .ch-msg-task { visibility: hidden; align-self: center; border: 0; background: none; color: #8a96a0; padding: 2px 6px; font-size: 13px; }
+    .ch-msg:hover .ch-msg-task { visibility: visible; }
+    .ch-msg-task:hover { color: var(--brand-accent, #3f6ea8); }
+    @media (hover: none) { .ch-msg-task { visibility: visible; opacity: .55; } }
+    .ch-task-count { margin-left: 4px; background: var(--brand-accent, #3f6ea8); color: #fff; border-radius: 8px; padding: 0 5px; font-size: 11px; line-height: 16px; }
+
+    /* Окна «Добавить бота» и «Задача» */
+    .ch-modal-back { position: fixed; inset: 0; z-index: 1050; background: rgba(20, 30, 40, .35); display: flex; align-items: flex-start; justify-content: center; padding: 60px 16px; overflow-y: auto; }
+    .ch-modal { background: #fff; border-radius: 10px; width: 500px; max-width: 100%; box-shadow: 0 10px 40px rgba(0,0,0,.2); }
+    .ch-modal-head { padding: 14px 18px; border-bottom: 1px solid #e3e8eb; font-size: 16px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; }
+    .ch-modal-head button { border: 0; background: none; font-size: 24px; line-height: 1; color: #8a96a0; padding: 0; }
+    .ch-modal-body { padding: 14px 18px 4px; }
+    .ch-modal-body .help-block { font-size: 12px; }
+    .ch-modal-foot { padding: 12px 18px; border-top: 1px solid #e3e8eb; display: flex; justify-content: flex-end; gap: 8px; }
+    .ch-modal-error { color: #c9302c; margin-bottom: 10px; }
+    .ch-tasklist { list-style: none; margin: 0 0 12px; padding: 0; }
+    .ch-tasklist li { padding: 6px 0; border-bottom: 1px solid #edf1f3; font-size: 13px; }
+    .ch-tasklist .ch-task-done a { text-decoration: line-through; color: #8a96a0; }
+    .ch-tasklist .ch-task-meta { color: #8a96a0; font-size: 12px; }
+    .ch-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 1060; max-width: 90%; background: #2a3b47; color: #fff; padding: 10px 16px; border-radius: 8px; font-size: 13px; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+    .ch-toast a { color: #cfe0f5; text-decoration: underline; }
     .ch-drop { position: absolute; inset: 0; background: rgba(63,110,168,.12); border: 2px dashed var(--brand-accent, #3f6ea8); display: flex; align-items: center; justify-content: center; font-size: 16px; color: #2f5586; z-index: 6; pointer-events: none; }
 
     @media (max-width: 767px) {
@@ -110,7 +145,13 @@
 <div class="ch-app" id="ch-app">
     <div class="ch-side">
         <div class="ch-side-head">
-            <div class="ch-side-title">Мессенджеры</div>
+            <div class="ch-side-titlebar">
+                <span class="ch-side-title">Мессенджеры</span>
+                @if ($isAdmin)
+                    <button type="button" class="ch-add" id="ch-add-bot" title="Подключить ещё одного бота">+ Бот</button>
+                @endif
+            </div>
+            <div class="ch-sources" id="ch-sources" hidden></div>
             <input type="search" class="ch-search" id="ch-search" placeholder="Поиск по имени и тексту" autocomplete="off">
         </div>
         <div class="ch-list" id="ch-list">
@@ -123,7 +164,7 @@
             @if ($hasChannel)
                 Выберите чат слева
             @elseif ($isAdmin)
-                Мессенджер ещё не подключён. Подключить: <a href="{{ route('settings', ['section' => 'channels']) }}">&nbsp;Настройки → Каналы</a>
+                <span>Ботов пока нет. Нажмите «+ Бот» слева, чтобы подключить первого.</span>
             @else
                 Мессенджеры ещё не подключены или вам не открыт к ним доступ — обратитесь к администратору.
             @endif
@@ -139,7 +180,7 @@
             <div class="ch-head-actions">
                 <button type="button" class="btn btn-default btn-sm" id="ch-status" title="Закрыть чат"></button>
                 @if ($chTasks)
-                    <a class="btn btn-default btn-sm" id="ch-task" href="#" title="Создать задачу по чату"><i class="glyphicon glyphicon-tasks"></i><span class="ch-act-label"> Задача</span></a>
+                    <button type="button" class="btn btn-default btn-sm" id="ch-task" title="Поставить задачу по этому чату"><i class="glyphicon glyphicon-tasks"></i><span class="ch-act-label"> Задача</span><span class="ch-task-count" id="ch-task-count" hidden></span></button>
                 @endif
                 <a class="btn btn-default btn-sm" id="ch-card" href="#" title="Карточка диалога: назначение, история клиента, задачи"><i class="glyphicon glyphicon-list-alt"></i><span class="ch-act-label"> Карточка</span></a>
             </div>
@@ -171,7 +212,9 @@
 <script {!! \Helper::cspNonceAttr() !!}>
 (function () {
     var BASE = @json(url('/messengers'));
-    var TASK_URL = @json($chTasks ? route('taskboard.create') : '');
+    var TASKS_URL = @json($chTasks ? route('taskboard.quick') : '');
+    var IS_ADMIN = @json($isAdmin);
+    var AUTO_ADD = @json((bool) request('add'));
     var HAS_CHANNEL = @json($hasChannel);
     var openId = @json($openId);
 
@@ -189,7 +232,9 @@
     var filesBar = $('ch-files'), emojiPanel = $('ch-emoji'), emojiBtn = $('ch-emoji-btn'), errorBox = $('ch-error');
     var token = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
 
-    var chats = [], current = null;
+    var chats = [], current = null, accounts = [];
+    var source = 'all';
+    try { source = localStorage.getItem('ch-source') || 'all'; } catch (e) {}
     var lastId = null, since = null, rendered = {};
     var files = [], sending = false, pollTimer = null, pollSeq = 0;
 
@@ -236,14 +281,30 @@
     function toBottom() { feed.scrollTop = feed.scrollHeight; }
 
     // ---------- Список чатов
+    function inSource(c) {
+        if (source === 'all') { return true; }
+        if (source.indexOf('a:') === 0) { return String(c.account) === source.slice(2); }
+        if (source.indexOf('d:') === 0) {
+            var acc = accountById(c.account);
+            return !!acc && acc.driver === source.slice(2);
+        }
+        return true;
+    }
+    function accountById(id) {
+        for (var i = 0; i < accounts.length; i++) {
+            if (accounts[i].id === id) { return accounts[i]; }
+        }
+        return null;
+    }
     function renderList() {
         var q = search.value.trim().toLowerCase();
         var shown = chats.filter(function (c) {
-            return !q || (c.name + ' ' + c.preview).toLowerCase().indexOf(q) !== -1;
+            return inSource(c) && (!q || (c.name + ' ' + c.preview).toLowerCase().indexOf(q) !== -1);
         });
         if (!shown.length) {
             list.innerHTML = '<div class="ch-list-empty">' + (q ? 'Ничего не найдено'
-                : (HAS_CHANNEL ? 'Сообщений пока нет. Как только клиент напишет в мессенджер, чат появится здесь.' : 'Мессенджеры не подключены')) + '</div>';
+                : (source !== 'all' && chats.length ? 'У этого бота пока нет чатов'
+                : (HAS_CHANNEL ? 'Сообщений пока нет. Как только клиент напишет в мессенджер, чат появится здесь.' : 'Ботов пока нет'))) + '</div>';
             return;
         }
         var html = '';
@@ -254,7 +315,7 @@
                 + '<div class="ch-item-top"><span class="ch-item-name">' + esc(c.name) + '</span><span class="ch-item-time">' + esc(listTime(c.time)) + '</span></div>'
                 + '<div class="ch-item-bottom"><span class="ch-item-preview">' + (c.mine ? '<span class="ch-you">Вы: </span>' : '') + esc(c.preview) + '</span>'
                 + (c.waiting ? '<span class="ch-dot" title="Ждёт ответа"></span>' : '') + '</div>'
-                + '<div class="ch-tag">' + esc(c.channel) + (c.closed ? ' · закрыт' : '') + '</div>'
+                + '<div class="ch-tag">' + esc(c.channel) + (c.bot ? ' · ' + esc(c.bot) : '') + (c.closed ? ' · закрыт' : '') + '</div>'
                 + '</div></div>';
         });
         list.innerHTML = html;
@@ -273,15 +334,13 @@
     function renderHead() {
         if (!current) { return; }
         $('ch-head-name').textContent = current.name;
-        $('ch-head-sub').textContent = current.channel + (current.closed ? ' · чат закрыт' : (current.waiting ? ' · ждёт ответа' : ''));
+        $('ch-head-sub').textContent = current.channel + (current.bot ? ' · ' + current.bot : '')
+            + (current.closed ? ' · чат закрыт' : (current.waiting ? ' · ждёт ответа' : ''));
         avatar($('ch-head-ava'), current);
         var st = $('ch-status');
         st.textContent = current.closed ? 'Открыть снова' : 'Закрыть';
         st.title = current.closed ? 'Вернуть чат в работу' : 'Вопрос решён — закрыть чат';
         $('ch-card').href = current.card;
-        if ($('ch-task')) {
-            $('ch-task').href = TASK_URL + '?conversation_id=' + current.id + '&return=conversation';
-        }
     }
 
     function openChat(id, push) {
@@ -302,6 +361,7 @@
             history.pushState({ chat: id }, '', BASE + '/' + id);
         }
         poll();
+        loadTasks(id);
         if (window.matchMedia('(min-width: 768px)').matches) { input.focus(); }
     }
     function closeChat() {
@@ -370,6 +430,16 @@
             img.addEventListener('load', function () { if (wrap._stick) { toBottom(); } });
         });
         wrap.appendChild(b);
+        // Задача из конкретного сообщения: «клиент просит перезвонить в пятницу».
+        if (TASKS_URL && m.id && m.dir !== 'note') {
+            var t = document.createElement('button');
+            t.type = 'button';
+            t.className = 'ch-msg-task';
+            t.title = 'Поставить задачу из этого сообщения';
+            t.innerHTML = '<i class="glyphicon glyphicon-tasks"></i>';
+            t.addEventListener('click', function () { openTask(m.id); });
+            if (m.dir === 'out') { wrap.insertBefore(t, b); } else { wrap.appendChild(t); }
+        }
         return wrap;
     }
 
@@ -439,6 +509,8 @@
             if (seq !== pollSeq) { return; }   // пока ждали, открыли другой чат
             var d = r.data || {};
             chats = d.chats || [];
+            accounts = d.accounts || [];
+            renderSources();
             setBadge(d.waiting || 0);
             if (chatId && d.chat) { current = d.chat; renderHead(); }
             renderList();
@@ -678,7 +750,212 @@
         });
     }
 
+    // ---------- Выбор бота и мессенджера
+    var ICONS = {
+        telegram: '<svg viewBox="0 0 24 24"><path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.8.8l-4.9-3.6-2.4 2.3c-.3.3-.5.5-1 .5l.3-5 9.2-8.3c.4-.4-.1-.6-.6-.2L6.2 13.1 1.3 11.6c-1-.3-1.1-1 .2-1.5L20.6 2.8c.9-.3 1.6.2 1.3 1.5z"/></svg>'
+    };
+    var CHAT_ICON = '<svg viewBox="0 0 24 24"><path d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2z"/></svg>';
+
+    function renderSources() {
+        var box = $('ch-sources');
+        if (!accounts.length) { box.hidden = true; return; }
+        // Выбранного бота могли отключить от сотрудника — тогда показываем всех.
+        if (source.indexOf('a:') === 0 && !accountById(parseInt(source.slice(2), 10))) { source = 'all'; }
+        var drivers = {};
+        accounts.forEach(function (a) { drivers[a.driver] = drivers[a.driver] || { title: a.channel, waiting: 0, n: 0 }; drivers[a.driver].waiting += a.waiting; drivers[a.driver].n++; });
+        var total = accounts.reduce(function (n, a) { return n + a.waiting; }, 0);
+        var chip = function (key, icon, name, waiting, extra, title) {
+            return '<button type="button" class="ch-src' + (source === key ? ' ch-on' : '') + (extra || '') + '" data-src="' + esc(key) + '" title="' + esc(title || name) + '">'
+                + (icon || '') + '<span class="ch-src-name">' + esc(name) + '</span>'
+                + (waiting ? '<span class="ch-src-count">' + waiting + '</span>' : '') + '</button>';
+        };
+        var html = chip('all', '', 'Все', total, '', 'Все боты и мессенджеры');
+        var driverKeys = Object.keys(drivers);
+        // Мессенджер целиком — когда их несколько и у мессенджера больше одного бота.
+        if (driverKeys.length > 1) {
+            driverKeys.forEach(function (k) {
+                if (drivers[k].n > 1) { html += chip('d:' + k, ICONS[k] || CHAT_ICON, drivers[k].title, drivers[k].waiting, '', 'Все боты ' + drivers[k].title); }
+            });
+        }
+        accounts.forEach(function (a) {
+            html += chip('a:' + a.id, ICONS[a.driver] || CHAT_ICON, a.name, a.waiting, a.active ? '' : ' ch-off',
+                a.channel + ' · ' + a.name + (a.active ? '' : ' (отключён — сообщения не приходят)'));
+        });
+        box.innerHTML = html;
+        box.hidden = false;
+        HAS_CHANNEL = true;
+        // Первого бота добавили только что — подсказка «ботов пока нет» больше не нужна.
+        if (!openId) { placeholder.textContent = 'Выберите чат слева'; }
+    }
+    $('ch-sources').addEventListener('click', function (e) {
+        var b = e.target.closest('.ch-src');
+        if (!b) { return; }
+        source = b.getAttribute('data-src');
+        try { localStorage.setItem('ch-source', source); } catch (err) {}
+        renderSources();
+        renderList();
+    });
+
+    // ---------- Окна
+    function toast(html) {
+        var old = document.querySelector('.ch-toast');
+        if (old) { old.remove(); }
+        var t = document.createElement('div');
+        t.className = 'ch-toast';
+        t.innerHTML = html;
+        document.body.appendChild(t);
+        setTimeout(function () { t.remove(); }, 6000);
+    }
+
+    function modal(title, bodyHtml, okLabel, onOk) {
+        var back = document.createElement('div');
+        back.className = 'ch-modal-back';
+        back.innerHTML = '<div class="ch-modal" role="dialog" aria-label="' + esc(title) + '">'
+            + '<div class="ch-modal-head"><span>' + esc(title) + '</span><button type="button" data-close title="Закрыть">&times;</button></div>'
+            + '<form class="ch-modal-form"><div class="ch-modal-body"><div class="ch-modal-error" hidden></div>' + bodyHtml + '</div>'
+            + '<div class="ch-modal-foot"><button type="button" class="btn btn-default" data-close>Отмена</button>'
+            + '<button type="submit" class="btn btn-primary">' + esc(okLabel) + '</button></div></form></div>';
+        var close = function () { back.remove(); document.removeEventListener('keydown', onKey); };
+        var onKey = function (e) { if (e.key === 'Escape') { close(); } };
+        document.addEventListener('keydown', onKey);
+        back.addEventListener('click', function (e) {
+            if (e.target === back || e.target.hasAttribute('data-close')) { close(); }
+        });
+        var form = back.querySelector('form');
+        var okBtn = back.querySelector('button[type="submit"]');
+        var errEl = back.querySelector('.ch-modal-error');
+        var api = {
+            el: back, form: form, close: close,
+            error: function (msg) { errEl.textContent = msg; errEl.hidden = !msg; },
+            busy: function (on, label) { okBtn.disabled = on; okBtn.textContent = on ? (label || 'Сохраняем…') : okLabel; }
+        };
+        form.addEventListener('submit', function (e) { e.preventDefault(); api.error(''); onOk(api); });
+        document.body.appendChild(back);
+        var first = back.querySelector('input:not([type=hidden]):not([type=checkbox]), select, textarea');
+        if (first) { first.focus(); }
+        return api;
+    }
+
+    // ---------- Добавить бота
+    function fieldsHtml(driver) {
+        return (driver.fields || []).map(function (f) {
+            var name = 'fields[' + f.name + ']';
+            if (f.type === 'checkbox') {
+                return '<div class="checkbox"><label><input type="checkbox" name="' + esc(name) + '" value="1"> ' + esc(f.label) + '</label>'
+                    + (f.help ? '<p class="help-block">' + esc(f.help) + '</p>' : '') + '</div>';
+            }
+            return '<div class="form-group"><label>' + esc(f.label) + '</label>'
+                + '<input class="form-control" name="' + esc(name) + '" type="' + (f.secret ? 'password' : 'text') + '"'
+                + ' autocomplete="' + (f.secret ? 'new-password' : 'off') + '" placeholder="' + esc(f.placeholder || '') + '" required>'
+                + (f.help ? '<p class="help-block">' + esc(f.help) + '</p>' : '') + '</div>';
+        }).join('');
+    }
+
+    function openAddBot() {
+        if (!IS_ADMIN) { return; }
+        request('GET', BASE + '/accounts/drivers').then(function (r) {
+            var drivers = (r.data && r.data.drivers) || [];
+            if (!drivers.length) {
+                toast('Не установлен ни один мессенджер — нужен модуль-драйвер.');
+                return;
+            }
+            var pick = drivers.length > 1
+                ? '<div class="form-group"><label>Мессенджер</label><select class="form-control" name="driver">'
+                    + drivers.map(function (d) { return '<option value="' + esc(d.key) + '">' + esc(d.title) + '</option>'; }).join('')
+                    + '</select></div>'
+                : '<input type="hidden" name="driver" value="' + esc(drivers[0].key) + '">';
+            var body = pick + '<div data-fields>' + fieldsHtml(drivers[0]) + '</div>'
+                + '<div class="checkbox"><label><input type="checkbox" name="for_all" value="1" checked> Чаты бота видят все сотрудники</label>'
+                + '<p class="help-block">Без галочки — только вы и администраторы. Доступ можно поменять потом в «Настройки → Каналы».</p></div>';
+            var m = modal('Подключить бота', body, 'Подключить', function (api) {
+                api.busy(true, 'Проверяем…');
+                request('POST', BASE + '/accounts', new FormData(api.form)).then(function (res) {
+                    api.close();
+                    var acc = res.data.account;
+                    if (acc) {
+                        source = 'a:' + acc.id;
+                        try { localStorage.setItem('ch-source', source); } catch (err) {}
+                    }
+                    toast(esc(res.data.message || 'Бот подключён'));
+                    poll();
+                }).catch(function (err) {
+                    api.busy(false);
+                    api.error(err.message);
+                });
+            });
+            var sel = m.form.querySelector('select[name="driver"]');
+            if (sel) {
+                sel.addEventListener('change', function () {
+                    var d = drivers.filter(function (x) { return x.key === sel.value; })[0];
+                    m.form.querySelector('[data-fields]').innerHTML = fieldsHtml(d);
+                });
+            }
+        }).catch(function (err) { toast(esc(err.message)); });
+    }
+    if ($('ch-add-bot')) { $('ch-add-bot').addEventListener('click', openAddBot); }
+
+    // ---------- Задачи из чата
+    function setTaskCount(tasks) {
+        var el = $('ch-task-count');
+        if (!el) { return; }
+        var open = (tasks || []).filter(function (t) { return !t.done; }).length;
+        el.textContent = open;
+        el.hidden = !open;
+        $('ch-task').title = open ? 'Открытых задач по чату: ' + open + '. Поставить ещё одну' : 'Поставить задачу по этому чату';
+    }
+    function loadTasks(chatId) {
+        setTaskCount([]);
+        if (!TASKS_URL) { return; }
+        request('GET', TASKS_URL + '?conversation_id=' + chatId).then(function (r) {
+            if (chatId === openId) { setTaskCount(r.data.tasks); }
+        }).catch(function () {});
+    }
+
+    function openTask(threadId) {
+        if (!TASKS_URL || !current) { return; }
+        var chatId = current.id;
+        request('GET', TASKS_URL + '?conversation_id=' + chatId + (threadId ? '&thread_id=' + threadId : '')).then(function (r) {
+            var d = r.data || {};
+            var existing = (d.tasks || []).length
+                ? '<div class="form-group"><label>Уже поставлено по этому чату</label><ul class="ch-tasklist">'
+                    + d.tasks.map(function (t) {
+                        return '<li class="' + (t.done ? 'ch-task-done' : '') + '"><a href="' + esc(t.url) + '" target="_blank" rel="noopener">' + esc(t.title) + '</a>'
+                            + '<div class="ch-task-meta">' + esc(t.column) + (t.assignee ? ' · ' + esc(t.assignee) : '') + (t.due ? ' · до ' + esc(t.due) : '') + '</div></li>';
+                    }).join('') + '</ul></div>'
+                : '';
+            var columns = (d.columns || []).map(function (c, i) {
+                return '<option value="' + c.id + '"' + (i === 0 ? ' selected' : '') + '>' + esc(c.name) + '</option>';
+            }).join('');
+            var users = '<option value="">— без ответственного —</option>' + (d.users || []).map(function (u) {
+                return '<option value="' + u.id + '"' + (u.id === d.me ? ' selected' : '') + '>' + esc(u.name) + '</option>';
+            }).join('');
+            var draft = d.draft || {};
+            var body = existing
+                + '<input type="hidden" name="conversation_id" value="' + chatId + '">'
+                + '<div class="form-group"><label>Что сделать</label><input class="form-control" name="title" maxlength="255" required value="' + esc(draft.title) + '"></div>'
+                + '<div class="form-group"><label>Подробности</label><textarea class="form-control" name="description" rows="4" maxlength="5000">' + esc(draft.description) + '</textarea></div>'
+                + '<div class="row">'
+                + '<div class="col-sm-4 form-group"><label>Этап</label><select class="form-control" name="column_id">' + columns + '</select></div>'
+                + '<div class="col-sm-4 form-group"><label>Ответственный</label><select class="form-control" name="assignee_id">' + users + '</select></div>'
+                + '<div class="col-sm-4 form-group"><label>Срок</label><input class="form-control" type="date" name="due_date"></div>'
+                + '</div>';
+            modal(threadId ? 'Задача из сообщения' : 'Задача по чату', body, 'Поставить задачу', function (api) {
+                api.busy(true);
+                request('POST', TASKS_URL, new FormData(api.form)).then(function (res) {
+                    api.close();
+                    if (chatId === openId) { setTaskCount(res.data.tasks); }
+                    toast('Задача поставлена · <a href="' + esc(d.board) + '">Открыть доску задач</a>');
+                }).catch(function (err) {
+                    api.busy(false);
+                    api.error(err.message);
+                });
+            });
+        }).catch(function (err) { showError(err); });
+    }
+    if ($('ch-task')) { $('ch-task').addEventListener('click', function () { openTask(null); }); }
+
     // ---------- Старт
+    if (AUTO_ADD) { openAddBot(); }
     if (openId) {
         openChat(openId, false);
     } else {

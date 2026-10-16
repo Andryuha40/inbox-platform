@@ -71,6 +71,7 @@ class MessengerController extends Controller
             'waiting'  => $chats->filter(function ($c) {
                 return Messenger::isWaiting($c);
             })->count(),
+            'accounts' => Messenger::accountsFor($user, $chats),
             'messages' => null,
         ];
 
@@ -112,8 +113,10 @@ class MessengerController extends Controller
 
         $driver = ChannelRegistry::byCode((int) $conversation->channel);
         if (!$driver) {
-            return response()->json(['ok' => false, 'error' => 'Канал этого чата отключён'], 422);
+            return response()->json(['ok' => false, 'error' => 'Модуль мессенджера этого чата не установлен'], 422);
         }
+        // Отвечает тот бот, которому клиент написал: у каждого бота свой ящик.
+        $driver = Outgoing::driverFor(get_class($driver), $conversation);
 
         // Тем же путём, каким сообщение создаёт ядро: оно само ставит время ответа,
         // статус, папки и поднимает события (уведомления, задачи, помощник).
@@ -132,7 +135,7 @@ class MessengerController extends Controller
         // Ядро поставит отправку в очередь через 15 секунд (время на «Отменить» в почтовом
         // окне). В мессенджере отменять не принято — отправляем сразу; очередь потом
         // увидит отметку и второй раз не пошлёт.
-        $result = Outgoing::deliver(get_class($driver), $conversation->fresh(), $thread);
+        $result = Outgoing::deliver($driver, $conversation->fresh(), $thread);
 
         return response()->json([
             'ok'        => true,

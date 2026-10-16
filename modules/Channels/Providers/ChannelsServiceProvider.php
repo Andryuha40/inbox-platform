@@ -31,24 +31,17 @@ class ChannelsServiceProvider extends ServiceProvider
     {
     }
 
-    /** Обслуживает ли этот ящик какой-нибудь подключённый канал. */
+    /** Служебный ли это ящик бота или другого подключения канала. */
     private static function servesChannel(int $mailboxId): bool
     {
-        if (!$mailboxId) {
-            return false;
-        }
         try {
-            foreach (ChannelRegistry::all() as $driver) {
-                if ((int) $driver->mailboxId() === $mailboxId) {
-                    return true;
-                }
-            }
+            return $mailboxId && in_array($mailboxId, ChannelRegistry::channelMailboxIds(), true);
         } catch (\Throwable $e) {
             // Сломанный драйвер не должен мешать показу панели.
             \Log::error('[channels] проверка ящика канала: '.$e->getMessage());
-        }
 
-        return false;
+            return false;
+        }
     }
 
     private function registerHooks()
@@ -73,7 +66,9 @@ class ChannelsServiceProvider extends ServiceProvider
         // Раздел «Мессенджеры» в верхнем меню — перед «Задачами» (у них приоритет 20).
         \Eventy::addAction('menu.append', function () {
             try {
-                if (Messenger::channelMailboxes()) {
+                // Пункт виден, как только установлен хотя бы один мессенджер: администратору
+                // нужно куда-то зайти, чтобы добавить первого бота.
+                if (ChannelRegistry::classes()) {
                     echo view(self::ALIAS.'::partials.menu')->render();
                 }
             } catch (\Throwable $e) {
@@ -87,7 +82,7 @@ class ChannelsServiceProvider extends ServiceProvider
         // остаётся: там его права и настройки.
         $hideChannelMailboxes = function ($mailboxes) {
             try {
-                $ids = array_values(Messenger::channelMailboxes());
+                $ids = ChannelRegistry::channelMailboxIds();
                 if (!$ids || !$mailboxes) {
                     return $mailboxes;
                 }
