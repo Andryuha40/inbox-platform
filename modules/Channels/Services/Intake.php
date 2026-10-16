@@ -52,13 +52,36 @@ class Intake
         }
 
         // Повтор того же сообщения: мессенджер не получил наш ответ и прислал заново.
+        // Отметку ставим ДО приёма, а не после: скачивание файла может идти дольше,
+        // чем мессенджер ждёт ответа, и повтор приходит, пока первый запрос ещё в работе.
+        // Проверка «есть ли отметка» с записью в конце пропустила бы оба. Уникальный
+        // индекс пускает только первого — второй получает отказ на вставке.
         $messageId = trim((string) ($message['external_message_id'] ?? ''));
-        if ($messageId !== '' && self::seen($channelCode, $messageId)) {
-            return null;
+        $claim = null;
+        if ($messageId !== '') {
+            $claim = self::claim($channelCode, $messageId);
+            if ($claim === false) {
+                return null;
+            }
         }
 
+        // Любой сбой после отметки снимает её: иначе повтор от мессенджера, который
+        // мог бы доставить сообщение со второй попытки, считался бы дублем навсегда.
+        try {
+            return self::accept($channelCode, $mailboxId, $message, $externalId, $text, $attachments, $claim);
+        } catch (\Throwable $e) {
+            self::release($claim);
+            throw $e;
+        }
+    }
+
+    private static function accept(int $channelCode, int $mailboxId, array $message, string $externalId,
+                                   string $text, array $attachments, $claim): ?Conversation
+    {
         $customer = self::customer($channelCode, $externalId, (string) ($message['name'] ?? ''));
         if (!$customer) {
+            self::release($claim);
+
             return null;
         }
 
@@ -69,23 +92,25 @@ class Intake
         $createdAt = $message['created_at'] ?? now();
 
         $conversation = self::openConversation($customer->id, $mailboxId, $channelCode);
-        if ($conversation) {
-            $thread = Thread::create($conversation, Thread::TYPE_CUSTOMER, $body, [
+        $new = !$conversation;
+        if (!$new) {
+            // Продолжение диалога — тем же путём, каким ядро создаёт и новый диалог
+            // (Thread::createExtended). Он сам ставит время ответа, переоткрывает закрытый
+            // диалог, двигает его по папкам и поднимает событие «клиент ответил», на котором
+            // висят уведомления сотрудникам. Простой Thread::create ничего этого не делает:
+            // первое сообщение приходило со звуком, а следующие — молча.
+            $thread = Thread::createExtended([
+                'type'        => Thread::TYPE_CUSTOMER,
+                'body'        => $body,
                 'customer_id' => $customer->id,
-                'source_via'  => Thread::PERSON_CUSTOMER,
-                'source_type' => Thread::SOURCE_TYPE_WEB,
-                'created_at'  => $createdAt,
-                'user_id'     => null,
-            ]);
-            $conversation->setPreview($text !== '' ? $text : 'Файл');
-            $conversation->last_reply_at = $createdAt;
-            $conversation->last_reply_from = Conversation::PERSON_CUSTOMER;
-            if ($conversation->status == Conversation::STATUS_CLOSED) {
-                $conversation->status = Conversation::STATUS_ACTIVE;
+            ], $conversation, $customer);
+            if (!$thread) {
+                \Log::error('[channels] не удалось добавить сообщение в диалог '.$conversation->id);
+                self::release($claim);
+
+                return null;
             }
-            $conversation->updateFolder();
-            $conversation->save();
-            $conversation->mailbox->updateFoldersCounters();
+            $conversation = $conversation->fresh();
         } else {
             $subject = trim((string) ($message['subject'] ?? '')) !== ''
                 ? (string) $message['subject']
@@ -107,8 +132,9 @@ class Intake
                 'created_at'  => $createdAt,
             ]], $customer);
 
-            if (!is_array($result) || empty($result['conversation'])) {
+            if (!is_array($result) || empty($result['conversation']) || empty($result['thread'])) {
                 \Log::error('[channels] не удалось создать диалог для канала '.$channelCode);
+                self::release($claim);
 
                 return null;
             }
@@ -116,23 +142,15 @@ class Intake
             $thread = $result['thread'];
         }
 
-        if ($attachments && $thread) {
+        if ($attachments) {
             self::saveAttachments($attachments, $conversation, $thread);
         }
-        if ($messageId !== '') {
-            self::remember($channelCode, $messageId, $conversation, $thread);
-        }
+        self::bind($claim, $conversation, $thread);
 
-        // Сообщить открытым страницам, что пришло новое сообщение. Без этого звук
-        // уведомления раздаётся, а список и диалог обновляются только по F5:
-        // ядро рассылает эти события само при приёме почты, а нам нужно позвать их руками.
-        if ($thread) {
-            try {
-                Conversation::refreshConversations($conversation, $thread);
-            } catch (\Throwable $e) {
-                \Log::error('[channels] обновление открытых страниц: '.$e->getMessage());
-            }
-        }
+        // Событий здесь не поднимаем: ядро делает это само. Уведомления сотрудникам
+        // и действия модулей идут из Thread::createExtended (и для нового диалога, и для
+        // продолжения), а обновление открытых страниц — из наблюдателя ThreadObserver
+        // на каждое сообщение клиента. Своя рассылка поверх дала бы двойные уведомления.
 
         return $conversation;
     }
@@ -192,11 +210,15 @@ class Intake
         }
         // Картинку показываем прямо в переписке. Иначе фото из мессенджера выглядит
         // как безымянный файл, который надо скачать, — в чате это неестественно.
+        //
+        // Без class и style: при показе ядро вычищает оба атрибута из текста сообщения.
+        // Размер миниатюры и разворот по нажатию держатся на положении картинки
+        // (внутри .thread-content) и её адресе вложения — см. channels.css.
         if ($images) {
             $html = '';
             foreach ($images as $image) {
                 try {
-                    $html .= '<p><img class="ch-photo" src="'.e($image->url()).'" alt=""></p>';
+                    $html .= '<p><img src="'.e($image->url()).'" alt=""></p>';
                 } catch (\Throwable $e) {
                     \Log::error('[channels] предпросмотр картинки: '.$e->getMessage());
                 }
@@ -213,41 +235,75 @@ class Intake
         $conversation->save();
     }
 
-    /** Это сообщение уже принимали? */
-    private static function seen(int $channelCode, string $messageId): bool
+    /**
+     * Занять сообщение до приёма.
+     *
+     * @return int|false|null id отметки; false — сообщение уже принято или принимается
+     *                        прямо сейчас; null — таблицы нет, работаем без защиты
+     */
+    private static function claim(int $channelCode, string $messageId)
     {
         try {
-            return DB::table('channel_messages')
-                ->where('channel', $channelCode)
-                ->where('external_id', $messageId)
-                ->exists();
-        } catch (\Throwable $e) {
-            // Таблицы может не быть, если миграция ещё не применена: тогда работаем
-            // как раньше — без защиты от повторов, но без отказа в приёме.
-            \Log::error('[channels] проверка повтора: '.$e->getMessage());
-
-            return false;
-        }
-    }
-
-    private static function remember(int $channelCode, string $messageId, Conversation $conversation, $thread): void
-    {
-        try {
-            DB::table('channel_messages')->insert([
-                'channel'         => $channelCode,
-                'external_id'     => mb_substr($messageId, 0, 191),
-                'thread_id'       => $thread ? $thread->id : null,
-                'conversation_id' => $conversation->id,
-                'created_at'      => now(),
+            return (int) DB::table('channel_messages')->insertGetId([
+                'channel'     => $channelCode,
+                'external_id' => mb_substr($messageId, 0, 191),
+                'created_at'  => now(),
             ]);
+        } catch (\Illuminate\Database\QueryException $e) {
+            // 23000 — нарушение уникальности: это повтор, его и отсекаем.
+            if ((string) $e->getCode() === '23000') {
+                return false;
+            }
+            // Иная ошибка — скорее всего, миграция ещё не применена. Принимаем без
+            // защиты от повторов: лучше редкий дубль, чем потерянное сообщение.
+            \Log::error('[channels] отметка сообщения: '.$e->getMessage());
+
+            return null;
         } catch (\Throwable $e) {
-            \Log::error('[channels] отметка принятого сообщения: '.$e->getMessage());
+            \Log::error('[channels] отметка сообщения: '.$e->getMessage());
+
+            return null;
         }
     }
 
     /**
-     * Открытый диалог этого клиента в этом канале. Продолжаем его, пока переписка свежая:
-     * иначе на каждое «спасибо» через неделю заводился бы новый диалог.
+     * Снять отметку, если принять не удалось. Иначе повтор от мессенджера, который
+     * мог бы доставить сообщение со второй попытки, навсегда считался бы дублем.
+     */
+    private static function release($claim): void
+    {
+        if (!$claim) {
+            return;
+        }
+        try {
+            DB::table('channel_messages')->where('id', $claim)->delete();
+        } catch (\Throwable $e) {
+            \Log::error('[channels] снятие отметки: '.$e->getMessage());
+        }
+    }
+
+    /** Связать отметку с тем, куда сообщение легло: пригодится при разборе. */
+    private static function bind($claim, Conversation $conversation, Thread $thread): void
+    {
+        if (!$claim) {
+            return;
+        }
+        try {
+            DB::table('channel_messages')->where('id', $claim)->update([
+                'thread_id'       => $thread->id,
+                'conversation_id' => $conversation->id,
+            ]);
+        } catch (\Throwable $e) {
+            \Log::error('[channels] привязка отметки: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * Недавний диалог этого клиента в этом канале. Продолжаем его, пока переписка свежая:
+     * иначе на каждое «спасибо» заводился бы новый диалог.
+     *
+     * Закрытый тоже подходит — сотрудник закрыл чат, а клиент дописал: диалог открывается
+     * снова, как ядро делает с ответом на письмо. Удалённые и спам не продолжаем.
      */
     private static function openConversation(int $customerId, int $mailboxId, int $channelCode): ?Conversation
     {
@@ -255,7 +311,8 @@ class Intake
             ->where('mailbox_id', $mailboxId)
             ->where('channel', $channelCode)
             ->where('state', Conversation::STATE_PUBLISHED)
-            ->whereIn('status', [Conversation::STATUS_ACTIVE, Conversation::STATUS_PENDING])
+            ->whereIn('status', [Conversation::STATUS_ACTIVE, Conversation::STATUS_PENDING,
+                                 Conversation::STATUS_CLOSED])
             ->where('updated_at', '>=', now()->subHours(self::CONTINUE_HOURS))
             ->orderBy('id', 'desc')
             ->first();

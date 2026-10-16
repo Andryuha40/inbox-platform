@@ -132,7 +132,7 @@ class TelegramDriver implements ChannelDriver
             try {
                 $sent = $this->upload($chatId, $attachment);
             } catch (\Throwable $e) {
-                \Log::error('[telegram] вложение в ответе: '.$e->getMessage());
+                \Log::error('[telegram] вложение в ответе: '.self::redact($e->getMessage()));
                 $sent = false;
             }
             $ok = $ok && $sent;
@@ -217,34 +217,71 @@ class TelegramDriver implements ChannelDriver
 
             return (string) $response->getBody();
         } catch (\Throwable $e) {
-            \Log::error('[telegram] скачивание файла: '.$e->getMessage());
+            \Log::error('[telegram] скачивание файла: '.self::redact($e->getMessage()));
 
             return null;
         }
     }
 
-    /** Отправка вложения ответа: одним методом на все типы, чтобы файл дошёл как есть. */
+    /** Telegram принимает фото методом sendPhoto не крупнее 10 МБ. */
+    const MAX_PHOTO = 10000000;
+
+    /**
+     * Отправка вложения ответа.
+     *
+     * Картинку шлём как фото: документом она приходит клиенту файлом, который надо
+     * открывать отдельно, — в чате это выглядит странно. Если Telegram фото не принял
+     * (слишком большое или формат не тот), отправляем тот же файл документом.
+     */
     private function upload(string $chatId, $attachment): bool
     {
         $content = method_exists($attachment, 'getFileContents') ? $attachment->getFileContents() : null;
         if (!$content) {
             return false;
         }
+        $name = (string) ($attachment->file_name ?: 'file');
+        $mime = (string) ($attachment->mime_type ?? '');
+
+        if (strpos($mime, 'image/') === 0 && strlen($content) <= self::MAX_PHOTO
+            && $this->post('sendPhoto', $chatId, 'photo', $content, $name)) {
+            return true;
+        }
+
+        return $this->post('sendDocument', $chatId, 'document', $content, $name);
+    }
+
+    private function post(string $method, string $chatId, string $field, string $content, string $name): bool
+    {
         try {
-            $response = $this->client()->post(self::API.'/bot'.self::token().'/sendDocument', [
+            $response = $this->client()->post(self::API.'/bot'.self::token().'/'.$method, [
                 'multipart' => [
                     ['name' => 'chat_id', 'contents' => $chatId],
-                    ['name' => 'document', 'contents' => $content,
-                     'filename' => $attachment->file_name ?: 'file'],
+                    ['name' => $field, 'contents' => $content, 'filename' => $name],
                 ],
             ]);
+            if ($response->getStatusCode() === 200) {
+                return true;
+            }
+            \Log::error('[telegram] '.$method.': '.self::redact((string) $response->getBody()));
 
-            return $response->getStatusCode() === 200;
+            return false;
         } catch (\Throwable $e) {
-            \Log::error('[telegram] отправка вложения: '.$e->getMessage());
+            \Log::error('[telegram] '.$method.': '.self::redact($e->getMessage()));
 
             return false;
         }
+    }
+
+    /**
+     * Токен бота убирается из всего, что пишется в журнал. Адрес запроса к Telegram
+     * содержит токен целиком, а текст сетевой ошибки — этот адрес: без очистки токен,
+     * то есть полный доступ к боту, оседал бы в журнале приложения.
+     */
+    public static function redact(string $text): string
+    {
+        $token = self::token();
+
+        return $token !== '' ? str_replace($token, '<токен>', $text) : $text;
     }
 
     /** Вызов метода Telegram. Возвращает разобранный ответ или null при неудаче. */
@@ -259,14 +296,14 @@ class TelegramDriver implements ChannelDriver
             ]);
             $data = json_decode((string) $response->getBody(), true);
             if (!is_array($data) || empty($data['ok'])) {
-                \Log::error('[telegram] '.$method.': '.json_encode($data, JSON_UNESCAPED_UNICODE));
+                \Log::error('[telegram] '.$method.': '.self::redact((string) json_encode($data, JSON_UNESCAPED_UNICODE)));
 
                 return null;
             }
 
             return $data;
         } catch (\Throwable $e) {
-            \Log::error('[telegram] '.$method.': '.$e->getMessage());
+            \Log::error('[telegram] '.$method.': '.self::redact($e->getMessage()));
 
             return null;
         }

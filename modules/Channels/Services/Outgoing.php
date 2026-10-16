@@ -46,13 +46,21 @@ class Outgoing
                 continue;   // заметки для коллег клиенту не отправляются
             }
             $text = self::plainText((string) $thread->body);
+            $files = self::filesOf($thread);
             $error = '';
-            try {
-                $sent = (bool) $driver->send($conversation, $text, $thread->attachments()->get()->all());
-            } catch (\Throwable $e) {
+            if ($text === '' && !$files) {
+                // Отправлять нечего: ни текста, ни файла. Раньше это молча считалось
+                // успехом, и сотрудник был уверен, что клиент получил ответ.
                 $sent = false;
-                $error = $e->getMessage();
-                \Log::error('[channels] отправка в канал '.$driverClass::key().': '.$e->getMessage());
+                $error = 'в ответе нет ни текста, ни файла';
+            } else {
+                try {
+                    $sent = (bool) $driver->send($conversation, $text, $files);
+                } catch (\Throwable $e) {
+                    $sent = false;
+                    $error = $e->getMessage();
+                    \Log::error('[channels] отправка в канал '.$driverClass::key().': '.$e->getMessage());
+                }
             }
             if (!$sent) {
                 // Молчаливая потеря ответа — худшее, что может случиться: сотрудник
@@ -80,6 +88,24 @@ class Outgoing
         return $threads ? [$threads] : [];
     }
 
+    /**
+     * Все файлы ответа — и прикреплённые, и вставленные прямо в текст.
+     *
+     * Ядро хранит картинку, вставленную в редактор, как «встроенное» вложение, и обычная
+     * связь attachments() её не отдаёт. Брать только прикреплённые — значит молча терять
+     * картинку, которую сотрудник видел у себя в ответе.
+     */
+    private static function filesOf($thread): array
+    {
+        try {
+            return \App\Attachment::where('thread_id', $thread->id)->orderBy('id')->get()->all();
+        } catch (\Throwable $e) {
+            \Log::error('[channels] вложения ответа: '.$e->getMessage());
+
+            return [];
+        }
+    }
+
     /** Разметка ответа превращается в простой текст: мессенджеры HTML не показывают. */
     public static function plainText(string $html): string
     {
@@ -87,11 +113,15 @@ class Outgoing
         $text = preg_replace('~</(p|div|li|tr)>~i', "\n", $text);
         $text = strip_tags($text);
         $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        // Символ нулевой ширины кладёт интерфейс в ответ из одного файла: проверка ядра
+        // требует непустой текст. В мессенджер он уйти не должен.
+        $text = str_replace(["\u{200B}", "\u{FEFF}"], '', $text);
         $text = preg_replace("/\n{3,}/", "\n\n", $text);
 
-        // Неразрывный пробел обычным trim не снимается, а он остаётся от ответа,
-        // состоящего из одного вложения: иначе в мессенджер ушло бы пустое сообщение.
-        return trim($text, " \t\n\r\0\x0B\xC2\xA0");
+        // Обрезка по символам, а не по байтам. trim() со списком "\xC2\xA0" снимает
+        // байты по отдельности и портит кириллицу: 0xA0 — хвост буквы «Р», 0xC2 —
+        // начало «ёлочки». Регулярное выражение с /u работает с символами целиком.
+        return (string) preg_replace('/^[\s\x{00A0}]+|[\s\x{00A0}]+$/u', '', $text);
     }
 
     private static function note($conversation, $thread, string $channel, string $error): void

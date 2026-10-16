@@ -29,6 +29,8 @@ use Modules\Channels\Services\Outgoing;
 class SelftestFailingDriver implements ChannelDriver
 {
     public static $sent = 0;
+    public static $files = 0;
+    public static $text = null;
 
     public static function code(): int { return 199; }   // в допустимых границах 100–255
     public static function key(): string { return 'selftest'; }
@@ -41,10 +43,18 @@ class SelftestFailingDriver implements ChannelDriver
     public function send(Conversation $conversation, string $text, array $attachments = []): bool
     {
         self::$sent++;
+        self::$files = count($attachments);
+        self::$text = $text;
 
         return false;   // мессенджер недоступен
     }
 }
+
+// Слушатели событий ядра: на них висят уведомления сотрудникам. Приёмник обязан
+// поднимать их сам, как это делает приём почты, — иначе о сообщении никто не узнает.
+$events = ['created' => 0, 'replied' => 0];
+\Eventy::addAction('conversation.created_by_customer', function () use (&$events) { $events['created']++; }, 20, 3);
+\Eventy::addAction('conversation.customer_replied', function () use (&$events) { $events['replied']++; }, 20, 3);
 
 $fails = 0;
 $check = function ($ok, $text) use (&$fails) {
@@ -88,8 +98,12 @@ try {
     $check((bool) $thread->has_attachments && (bool) $c->fresh()->has_attachments,
         'скрепка зажглась и у сообщения, и у диалога');
     // Картинка должна быть видна в переписке, а не лежать файлом «скачайте и посмотрите».
-    $check(mb_strpos((string) $thread->fresh()->body, '<img') !== false,
-        'картинка показана прямо в сообщении');
+    // Стиль миниатюры держится на адресе вложения: класс ядро при показе вычищает.
+    $check(mb_strpos((string) $thread->fresh()->body, '<img') !== false
+        && mb_strpos((string) $thread->fresh()->body, '/storage/attachment/') !== false,
+        'картинка показана прямо в сообщении, по адресу вложения');
+    $check($events['created'] === 1,
+        'событие «клиент начал диалог» ровно один раз (было: '.$events['created'].') — уведомление без дублей');
 
     echo "2. Повтор того же вебхука\n";
     $again = Intake::message($code, $mailboxId, [
@@ -110,6 +124,42 @@ try {
     ]);
     $check($c2 && $c2->id === $c->id, 'новый диалог не заводится, пока переписка свежая');
     $check($c->fresh()->threads()->count() === 2, 'сообщений в диалоге: '.$c->fresh()->threads()->count());
+    $check($events['replied'] === 1,
+        'событие «клиент ответил» ровно один раз (было: '.$events['replied'].') — уведомление без дублей');
+
+    echo "3б. Сообщение в закрытый диалог открывает его снова\n";
+    $closed = $c->fresh();
+    $closed->status = Conversation::STATUS_CLOSED;
+    $closed->save();
+    $c3 = Intake::message($code, $mailboxId, [
+        'external_id'         => $externalId,
+        'name'                => 'Проверочный Клиент',
+        'text'                => 'Ещё один вопрос после закрытия',
+        'external_message_id' => $externalId.'-3',
+    ]);
+    $check($c3 && $c3->id === $c->id, 'переписка продолжилась в том же диалоге');
+    $check((int) $c->fresh()->status === Conversation::STATUS_ACTIVE, 'диалог снова открыт');
+
+    echo "3в. Сбой при приёме не блокирует повтор\n";
+    // Несуществующий ящик — приём срывается. Отметка о сообщении должна сняться,
+    // иначе повтор от мессенджера был бы отвергнут как дубль и сообщение пропало бы.
+    try {
+        Intake::message($code, 2000000000, [
+            'external_id'         => $externalId.'-x',
+            'name'                => 'Проверочный Клиент',
+            'text'                => 'сорвётся',
+            'external_message_id' => $externalId.'-4',
+        ]);
+    } catch (\Throwable $e) {
+        // ожидаемо
+    }
+    $retry = Intake::message($code, $mailboxId, [
+        'external_id'         => $externalId,
+        'name'                => 'Проверочный Клиент',
+        'text'                => 'повтор после сбоя',
+        'external_message_id' => $externalId.'-4',
+    ]);
+    $check($retry !== null, 'повтор после сбоя принят, а не отброшен как дубль');
 
     echo "4. Ответ, который не удалось доставить\n";
     $reply = Thread::create($c->fresh(), Thread::TYPE_MESSAGE, 'Добрый день! Отвечаю.', [
@@ -125,6 +175,31 @@ try {
     $check($note && mb_strpos((string) $note->body, 'не доставлен') !== false,
         'в диалоге осталась заметка о недоставленном ответе');
 
+    echo "4б. Картинка, вставленная прямо в текст ответа, тоже уходит\n";
+    // Ядро хранит её как встроенное вложение, и обычная связь attachments() её не отдаёт.
+    $withImage = Thread::create($c->fresh(), Thread::TYPE_MESSAGE, '<p>Смотрите</p>', [
+        'user_id'     => (int) \App\User::orderBy('id')->value('id'),
+        'source_via'  => Thread::PERSON_USER,
+        'source_type' => Thread::SOURCE_TYPE_WEB,
+    ]);
+    Attachment::create('inline.png', 'image/png', Attachment::TYPE_IMAGE, $png, null, true, $withImage->id);
+    SelftestFailingDriver::$sent = 0;
+    Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), collect([$withImage]));
+    $check(SelftestFailingDriver::$files === 1, 'встроенная картинка передана драйверу');
+
+    echo "4в. Ответ, в котором нечего отправить, не считается доставленным\n";
+    $empty = Thread::create($c->fresh(), Thread::TYPE_MESSAGE, "<p>\u{200B}</p>", [
+        'user_id'     => (int) \App\User::orderBy('id')->value('id'),
+        'source_via'  => Thread::PERSON_USER,
+        'source_type' => Thread::SOURCE_TYPE_WEB,
+    ]);
+    SelftestFailingDriver::$sent = 0;
+    Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), collect([$empty]));
+    $emptyNote = $c->fresh()->threads()->where('type', Thread::TYPE_NOTE)->orderBy('id', 'desc')->first();
+    $check(SelftestFailingDriver::$sent === 0 && $emptyNote
+        && mb_strpos((string) $emptyNote->body, 'нет ни текста') !== false,
+        'драйвер не вызван, в диалоге заметка «нечего отправить»');
+
     echo "5. Чужой канал драйвер не трогает\n";
     SelftestFailingDriver::$sent = 0;
     $alien = $c->fresh();
@@ -139,6 +214,11 @@ try {
     // Ответ из одного вложения: ядро требует непустой текст, и в поле остаётся
     // неразрывный пробел. В мессенджер должен уйти только файл, без пустого сообщения.
     $check(Outgoing::plainText('<p>&nbsp;</p>') === '', 'ответ без текста не уходит пустым сообщением');
+    $check(Outgoing::plainText("<p>\u{200B}</p>") === '', 'невидимый символ ответа-одним-файлом не уходит текстом');
+    // Обрезка пробелов по байтам портила кириллицу: 0xA0 — хвост «Р», 0xC2 — начало «ёлочки».
+    $check(Outgoing::plainText('ДОГОВОР') === 'ДОГОВОР', 'слово на «Р» не портится: '.Outgoing::plainText('ДОГОВОР'));
+    $check(Outgoing::plainText('«Привет»') === '«Привет»', 'ёлочки по краям не портятся: '.Outgoing::plainText('«Привет»'));
+    $check(Outgoing::plainText('😀') === '😀', 'смайлик без текста уходит как есть');
 } catch (\Throwable $e) {
     echo "  СБОЙ  — исключение: ", mb_substr($e->getMessage(), 0, 200), PHP_EOL;
     $fails++;
@@ -146,29 +226,33 @@ try {
 
 echo "7. Уборка за собой\n";
 try {
-    if (!empty($created['conversation'])) {
-        $conv = Conversation::find($created['conversation']);
-        if ($conv) {
-            foreach ($conv->threads as $t) {
-                foreach ($t->attachments()->get() as $a) {
-                    $a->delete();
-                }
-                $t->delete();
+    // Все диалоги проверочного канала, включая недоделанные после сбоя приёма.
+    $mailboxes = [];
+    foreach (Conversation::where('channel', $code)->get() as $conv) {
+        $mailboxes[$conv->mailbox_id] = true;
+        foreach ($conv->threads as $t) {
+            // Все вложения, и встроенные тоже: связь attachments() их не отдаёт.
+            foreach (Attachment::where('thread_id', $t->id)->get() as $a) {
+                $a->delete();
             }
-            $mailbox = $conv->mailbox;
-            $conv->forceDelete();
-            if ($mailbox) {
-                $mailbox->updateFoldersCounters();
-            }
+            $t->delete();
         }
+        $conv->forceDelete();
+    }
+    foreach (array_keys($mailboxes) as $id) {
+        optional(\App\Mailbox::find($id))->updateFoldersCounters();
     }
     DB::table('channel_messages')->where('channel', $code)->delete();
-    $ids = DB::table('customer_channel')->where('channel', $code)->pluck('customer_id')->all();
+    // Первый канал клиента ядро хранит в его карточке, а не в таблице связей,
+    // поэтому ищем в обоих местах — иначе проверочные клиенты копились бы в базе.
+    $ids = array_unique(array_merge(
+        DB::table('customers')->where('channel', $code)->pluck('id')->all(),
+        DB::table('customer_channel')->where('channel', $code)->pluck('customer_id')->all()
+    ));
     DB::table('customer_channel')->where('channel', $code)->delete();
-    foreach ($ids as $id) {
-        DB::table('customers')->where('id', $id)->delete();
-    }
-    echo "  ok    — проверочные данные удалены\n";
+    DB::table('customers')->whereIn('id', $ids)->delete();
+    $left = Conversation::where('channel', $code)->count() + DB::table('customers')->where('channel', $code)->count();
+    $check($left === 0, 'проверочные данные удалены, осталось: '.$left);
 } catch (\Throwable $e) {
     echo "  СБОЙ  — уборка: ", mb_substr($e->getMessage(), 0, 200), PHP_EOL;
     $fails++;
