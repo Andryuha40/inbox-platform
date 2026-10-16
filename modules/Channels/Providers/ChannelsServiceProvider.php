@@ -52,6 +52,23 @@ class ChannelsServiceProvider extends ServiceProvider
 
     private function registerHooks()
     {
+        // Вид сообщений из мессенджеров: миниатюра картинки вместо полноразмерной,
+        // разворот по нажатию и возможность ответить одним файлом без текста.
+        \Eventy::addFilter('stylesheets', function ($styles) {
+            $styles[] = '/modules/'.self::ALIAS.'/css/channels.css';
+
+            return $styles;
+        }, 20, 1);
+
+        \Eventy::addAction('layout.body_bottom', function () {
+            try {
+                echo view(self::ALIAS.'::partials.scripts')->render();
+            } catch (\Throwable $e) {
+                // Доработка интерфейса не должна ронять страницу.
+                \Log::error('[channels] скрипт интерфейса: '.$e->getMessage());
+            }
+        }, 20, 1);
+
         // Название канала в карточке диалога: ядро хранит только числовой код.
         \Eventy::addFilter('channel.name', function ($name, $channel) {
             $driver = ChannelRegistry::byCode((int) $channel);

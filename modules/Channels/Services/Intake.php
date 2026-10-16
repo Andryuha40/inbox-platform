@@ -123,6 +123,17 @@ class Intake
             self::remember($channelCode, $messageId, $conversation, $thread);
         }
 
+        // Сообщить открытым страницам, что пришло новое сообщение. Без этого звук
+        // уведомления раздаётся, а список и диалог обновляются только по F5:
+        // ядро рассылает эти события само при приёме почты, а нам нужно позвать их руками.
+        if ($thread) {
+            try {
+                Conversation::refreshConversations($conversation, $thread);
+            } catch (\Throwable $e) {
+                \Log::error('[channels] обновление открытых страниц: '.$e->getMessage());
+            }
+        }
+
         return $conversation;
     }
 
@@ -185,7 +196,7 @@ class Intake
             $html = '';
             foreach ($images as $image) {
                 try {
-                    $html .= '<p><img src="'.e($image->url()).'" style="max-width:100%; height:auto;"></p>';
+                    $html .= '<p><img class="ch-photo" src="'.e($image->url()).'" alt=""></p>';
                 } catch (\Throwable $e) {
                     \Log::error('[channels] предпросмотр картинки: '.$e->getMessage());
                 }

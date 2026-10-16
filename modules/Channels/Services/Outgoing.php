@@ -89,7 +89,9 @@ class Outgoing
         $text = html_entity_decode($text, ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $text = preg_replace("/\n{3,}/", "\n\n", $text);
 
-        return trim($text);
+        // Неразрывный пробел обычным trim не снимается, а он остаётся от ответа,
+        // состоящего из одного вложения: иначе в мессенджер ушло бы пустое сообщение.
+        return trim($text, " \t\n\r\0\x0B\xC2\xA0");
     }
 
     private static function note($conversation, $thread, string $channel, string $error): void

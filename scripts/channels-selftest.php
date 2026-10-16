@@ -136,6 +136,9 @@ try {
     $plain = Outgoing::plainText('<p>Добрый день!</p><br>Счёт на <b>5&nbsp;000</b> руб.');
     $check(strpos($plain, '<') === false && mb_strpos($plain, 'Счёт') !== false,
         'теги убраны, текст читается: '.mb_substr($plain, 0, 60));
+    // Ответ из одного вложения: ядро требует непустой текст, и в поле остаётся
+    // неразрывный пробел. В мессенджер должен уйти только файл, без пустого сообщения.
+    $check(Outgoing::plainText('<p>&nbsp;</p>') === '', 'ответ без текста не уходит пустым сообщением');
 } catch (\Throwable $e) {
     echo "  СБОЙ  — исключение: ", mb_substr($e->getMessage(), 0, 200), PHP_EOL;
     $fails++;
