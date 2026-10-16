@@ -30,6 +30,26 @@ class ChannelsServiceProvider extends ServiceProvider
     {
     }
 
+    /** Обслуживает ли этот ящик какой-нибудь подключённый канал. */
+    private static function servesChannel(int $mailboxId): bool
+    {
+        if (!$mailboxId) {
+            return false;
+        }
+        try {
+            foreach (ChannelRegistry::all() as $driver) {
+                if ((int) $driver->mailboxId() === $mailboxId) {
+                    return true;
+                }
+            }
+        } catch (\Throwable $e) {
+            // Сломанный драйвер не должен мешать показу панели.
+            \Log::error('[channels] проверка ящика канала: '.$e->getMessage());
+        }
+
+        return false;
+    }
+
     private function registerHooks()
     {
         // Название канала в карточке диалога: ядро хранит только числовой код.
@@ -37,6 +57,14 @@ class ChannelsServiceProvider extends ServiceProvider
             $driver = ChannelRegistry::byCode((int) $channel);
 
             return $driver ? $driver::title() : $name;
+        }, 20, 2);
+
+        // Ящик канала ядро считает ненастроенным: у него нет параметров почты, и на панели
+        // появляется «Администратор ещё не настроил параметры подключения». Для канала это
+        // неправда — сообщения приходят вебхуком, а не по IMAP. Говорим об этом ядру через
+        // его же точку расширения, вместо того чтобы прятать предупреждение стилями.
+        \Eventy::addFilter('mailbox.in_active', function ($value, $mailbox) {
+            return $mailbox && self::servesChannel((int) $mailbox->id) ? true : $value;
         }, 20, 2);
 
         \Eventy::addFilter('settings.sections', function ($sections) {
