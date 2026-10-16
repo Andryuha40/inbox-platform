@@ -8,6 +8,9 @@
     $chTasks = \Route::has('taskboard.quick');
 @endphp
 <style>
+    /* Раздел занимает окно целиком: без пустой полосы над ним и без прокрутки страницы. */
+    #app > .content { margin-top: 0; }
+
     /* Свой display у блоков перебивает атрибут hidden — возвращаем ему силу. */
     .ch-app [hidden] { display: none !important; }
     .ch-app { display: flex; background: #fff; border-top: 1px solid #e3e8eb; min-height: 360px; overflow: hidden; }
@@ -239,14 +242,30 @@
     var files = [], sending = false, pollTimer = null, pollSeq = 0;
 
     // ---------- Высота: лента занимает окно под меню, страница не прокручивается.
+    // Подвал считаем вместе с отступами: у него нижний отступ 20px, и без него страница
+    // была выше окна и прокручивалась. После расчёта сверяемся с тем, что вышло на деле,
+    // и срезаем остаток, если что-то ещё добавило высоты.
     function fit() {
         var top = app.getBoundingClientRect().top + window.pageYOffset;
         var footer = document.querySelector('.footer');
-        var h = window.innerHeight - top - (footer && footer.offsetParent ? footer.offsetHeight : 0);
-        app.style.height = Math.max(360, h) + 'px';
+        var below = 0;
+        if (footer && footer.offsetParent) {
+            var cs = window.getComputedStyle(footer);
+            below = footer.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+        }
+        var h = Math.max(360, Math.floor(window.innerHeight - top - below));
+        app.style.height = h + 'px';
+        var over = document.documentElement.scrollHeight - window.innerHeight;
+        if (over > 0 && h - over >= 360) {
+            app.style.height = (h - over) + 'px';
+        }
     }
     window.addEventListener('resize', fit);
     fit();
+    // Скрипт стоит внутри страницы, подвала под ним ещё нет — пересчитываем, когда
+    // страница собрана целиком, и ещё раз, когда догрузились шрифты и картинки.
+    document.addEventListener('DOMContentLoaded', fit);
+    window.addEventListener('load', fit);
 
     // ---------- Мелочи
     function esc(s) {
