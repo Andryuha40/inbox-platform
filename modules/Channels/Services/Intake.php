@@ -152,6 +152,7 @@ class Intake
     private static function saveAttachments(array $attachments, Conversation $conversation, Thread $thread): void
     {
         $saved = 0;
+        $images = [];
         foreach ($attachments as $a) {
             try {
                 $ext = pathinfo($a['name'], PATHINFO_EXTENSION);
@@ -166,6 +167,9 @@ class Intake
                 );
                 if ($ok) {
                     $saved++;
+                    if (is_object($ok) && strpos($a['mime'], 'image/') === 0) {
+                        $images[] = $ok;
+                    }
                 }
             } catch (\Throwable $e) {
                 // Потерянное вложение не должно уронить приём самого сообщения.
@@ -174,6 +178,22 @@ class Intake
         }
         if (!$saved) {
             return;
+        }
+        // Картинку показываем прямо в переписке. Иначе фото из мессенджера выглядит
+        // как безымянный файл, который надо скачать, — в чате это неестественно.
+        if ($images) {
+            $html = '';
+            foreach ($images as $image) {
+                try {
+                    $html .= '<p><img src="'.e($image->url()).'" style="max-width:100%; height:auto;"></p>';
+                } catch (\Throwable $e) {
+                    \Log::error('[channels] предпросмотр картинки: '.$e->getMessage());
+                }
+            }
+            if ($html !== '') {
+                $thread->body = $thread->body.$html;
+                $thread->save();
+            }
         }
         // Без этих отметок ядро не покажет скрепку ни в диалоге, ни в списке.
         $thread->has_attachments = true;

@@ -87,6 +87,9 @@ try {
     $check(count($att) === 1, 'вложение сохранено: '.count($att));
     $check((bool) $thread->has_attachments && (bool) $c->fresh()->has_attachments,
         'скрепка зажглась и у сообщения, и у диалога');
+    // Картинка должна быть видна в переписке, а не лежать файлом «скачайте и посмотрите».
+    $check(mb_strpos((string) $thread->fresh()->body, '<img') !== false,
+        'картинка показана прямо в сообщении');
 
     echo "2. Повтор того же вебхука\n";
     $again = Intake::message($code, $mailboxId, [
@@ -114,8 +117,10 @@ try {
         'source_via'  => Thread::PERSON_USER,
         'source_type' => Thread::SOURCE_TYPE_WEB,
     ]);
-    Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), [$reply]);
-    $check(SelftestFailingDriver::$sent === 1, 'драйвер вызван один раз');
+    // Ядро отдаёт ответы коллекцией, а не массивом: именно на этом отправка падала
+    // в бою — цикл получал внутренности коллекции вместо сообщений.
+    Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), collect([$reply]));
+    $check(SelftestFailingDriver::$sent === 1, 'драйвер вызван один раз (ответы пришли коллекцией)');
     $note = $c->fresh()->threads()->where('type', Thread::TYPE_NOTE)->orderBy('id', 'desc')->first();
     $check($note && mb_strpos((string) $note->body, 'не доставлен') !== false,
         'в диалоге осталась заметка о недоставленном ответе');

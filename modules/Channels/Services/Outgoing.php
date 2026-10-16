@@ -38,7 +38,10 @@ class Outgoing
 
         $driver = new $driverClass();
         // Ядро отдаёт сообщения от новых к старым, а в чате порядок важен.
-        foreach (array_reverse((array) $threads) as $thread) {
+        foreach (array_reverse(self::listOf($threads)) as $thread) {
+            if (!is_object($thread) || !isset($thread->type)) {
+                continue;
+            }
             if ((int) $thread->type !== Thread::TYPE_MESSAGE) {
                 continue;   // заметки для коллег клиенту не отправляются
             }
@@ -57,6 +60,24 @@ class Outgoing
                 self::note($conversation, $thread, $driverClass::title(), $error);
             }
         }
+    }
+
+    /**
+     * Ядро отдаёт ответы коллекцией, а не массивом. Приведение коллекции к массиву
+     * через (array) возвращает её внутреннее устройство, а не элементы: цикл получал
+     * один массив вместо сообщений и падал на обращении к его свойствам — ответ не
+     * уходил и даже заметки об этом не оставалось.
+     */
+    private static function listOf($threads): array
+    {
+        if ($threads instanceof \Illuminate\Support\Collection) {
+            return $threads->all();
+        }
+        if (is_array($threads)) {
+            return $threads;
+        }
+
+        return $threads ? [$threads] : [];
     }
 
     /** Разметка ответа превращается в простой текст: мессенджеры HTML не показывают. */
