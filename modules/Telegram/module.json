@@ -1,0 +1,19 @@
+{
+    "name": "Telegram",
+    "alias": "telegram",
+    "description": "Канал Telegram: сообщения боту приходят в общий ящик, ответы уходят обратно",
+    "version": "1.0.0",
+    "author": "Inbox Platform",
+    "requiredAppVersion": "1.8.0",
+    "keywords": [],
+    "active": 1,
+    "order": 0,
+    "providers": [
+        "Modules\\Telegram\\Providers\\TelegramServiceProvider"
+    ],
+    "aliases": {},
+    "files": [
+        "start.php"
+    ],
+    "requires": []
+}
