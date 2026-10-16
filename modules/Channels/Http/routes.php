@@ -15,3 +15,17 @@ Route::group([
     Route::post('/webhook/{key}', 'WebhookController@handle')->name('channels.webhook');
     Route::get('/webhook/{key}', 'WebhookController@handle');
 });
+
+// Раздел «Мессенджеры» — для сотрудников, с входом и проверкой CSRF, как всё в ядре.
+Route::group([
+    'middleware' => ['web', 'auth'],
+    'prefix'     => 'messengers',
+    'namespace'  => 'Modules\Channels\Http\Controllers',
+], function () {
+    Route::get('/', 'MessengerController@index')->name('channels.messenger');
+    Route::get('/poll', 'MessengerController@poll')->name('channels.messenger.poll');
+    Route::get('/{id}', 'MessengerController@index')->where('id', '[0-9]+')->name('channels.messenger.chat');
+    Route::post('/{id}/send', 'MessengerController@send')->where('id', '[0-9]+')->name('channels.messenger.send');
+    Route::get('/{id}/card', 'MessengerController@card')->where('id', '[0-9]+')->name('channels.messenger.card');
+    Route::post('/{id}/status', 'MessengerController@status')->where('id', '[0-9]+')->name('channels.messenger.status');
+});

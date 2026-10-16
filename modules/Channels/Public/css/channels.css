@@ -29,3 +29,21 @@
     max-height: 80vh;
     cursor: zoom-out;
 }
+
+/* Счётчик чатов, ждущих ответа, у пункта «Мессенджеры» в верхнем меню. */
+.ch-menu-badge {
+    display: inline-block;
+    min-width: 18px;
+    padding: 0 5px;
+    margin-left: 6px;
+    border-radius: 9px;
+    background: #e8eef5;
+    color: #2f5586;
+    font-size: 11px;
+    line-height: 18px;
+    text-align: center;
+    font-weight: 600;
+}
+.ch-menu-badge[hidden] {
+    display: none;
+}

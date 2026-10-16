@@ -1,7 +1,8 @@
 <?php
 /**
  * Самопроверка основы каналов: приём сообщения, защита от повторов, вложения,
- * продолжение диалога и поведение при неудачной отправке.
+ * продолжение диалога, отправка ответа (один раз и без прошлой переписки),
+ * поведение при неудачной отправке и данные раздела «Мессенджеры».
  *
  * Проверяет ровно то, что ломается в бою и чего не видно на глаз:
  *   - повторный вебхук не должен удваивать сообщение в переписке;
@@ -23,6 +24,7 @@ use App\Thread;
 use Illuminate\Support\Facades\DB;
 use Modules\Channels\Contracts\ChannelDriver;
 use Modules\Channels\Services\Intake;
+use Modules\Channels\Services\Messenger;
 use Modules\Channels\Services\Outgoing;
 
 /** Проверочный драйвер: отправка всегда не удаётся — это и проверяем. */
@@ -199,6 +201,62 @@ try {
     $check(SelftestFailingDriver::$sent === 0 && $emptyNote
         && mb_strpos((string) $emptyNote->body, 'нет ни текста') !== false,
         'драйвер не вызван, в диалоге заметка «нечего отправить»');
+
+    echo "4г. Ответ уходит один раз и без прошлой переписки\n";
+    // Ядро отдаёт действию всю переписку до нового ответа, от новых к старым. Отправлять
+    // из неё всё подряд — значит на каждый ответ заново слать клиенту всю историю.
+    $userId = (int) \App\User::orderBy('id')->value('id');
+    $latest = Thread::create($c->fresh(), Thread::TYPE_MESSAGE, '<p>Самый новый ответ</p>', [
+        'user_id'     => $userId,
+        'source_via'  => Thread::PERSON_USER,
+        'source_type' => Thread::SOURCE_TYPE_WEB,
+    ]);
+    $history = $c->fresh()->getThreads(null, null, [Thread::TYPE_CUSTOMER, Thread::TYPE_MESSAGE]);
+    SelftestFailingDriver::$sent = 0;
+    Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), $history);
+    $check(SelftestFailingDriver::$sent === 1 && SelftestFailingDriver::$text === 'Самый новый ответ',
+        'отправлен только новый ответ из '.count($history).' сообщений переписки');
+    // Раздел «Мессенджеры» отправляет сразу, а очередь ядра через 15 секунд приносит
+    // тот же ответ ещё раз. Второй раз он уйти не должен.
+    SelftestFailingDriver::$sent = 0;
+    Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), $history);
+    $again = Outgoing::deliver(SelftestFailingDriver::class, $c->fresh(), $latest);
+    $check(SelftestFailingDriver::$sent === 0 && !empty($again['skipped']),
+        'повторная отправка того же ответа отсечена');
+    // «Отменить» в почтовом окне: за 15 секунд ответ снова стал черновиком.
+    $undone = Thread::create($c->fresh(), Thread::TYPE_MESSAGE, '<p>Передумал</p>', [
+        'user_id'     => $userId,
+        'source_via'  => Thread::PERSON_USER,
+        'source_type' => Thread::SOURCE_TYPE_WEB,
+    ]);
+    $undone->state = Thread::STATE_DRAFT;
+    $undone->save();
+    SelftestFailingDriver::$sent = 0;
+    Outgoing::handle(SelftestFailingDriver::class, $c->fresh(), collect([$undone]));
+    $check(SelftestFailingDriver::$sent === 0, 'отменённый ответ не отправлен');
+
+    echo "4д. Лента раздела «Мессенджеры»\n";
+    $feed = Messenger::messages($c->fresh());
+    $first = $feed[0] ?? null;
+    $check($first && $first['dir'] === 'in' && count($first['files']) === 1 && $first['files'][0]['image']
+        && mb_strpos($first['html'], '<img') === false,
+        'фото клиента — миниатюрой из файлов, без дубля картинкой в тексте');
+    $dirs = array_count_values(array_column($feed, 'dir'));
+    $check(!empty($dirs['out']) && !empty($dirs['note']), 'ответы и заметки различаются в ленте');
+    $check(!in_array((int) $undone->id, array_column($feed, 'id'), true), 'черновик в ленту не попадает');
+    $chat = Messenger::chatData($c->fresh());
+    $check($chat['preview'] !== '' && strpos($chat['preview'], '<') === false,
+        'в списке чатов видно начало последнего сообщения: '.$chat['preview']);
+
+    echo "4е. Почта отдельно, мессенджеры отдельно\n";
+    $channelBoxes = array_values(Messenger::channelMailboxes());
+    $menu = \Eventy::filter('menu.mailboxes', \App\Mailbox::all());
+    $dash = \Eventy::filter('dashboard.mailboxes', \App\Mailbox::all());
+    $leak = $menu->pluck('id')->merge($dash->pluck('id'))->map(function ($id) { return (int) $id; })
+        ->intersect($channelBoxes)->count();
+    $check($leak === 0, $channelBoxes
+        ? 'ящики каналов убраны из меню «Ящик» и с панели'
+        : 'каналы не подключены — скрывать нечего');
 
     echo "5. Чужой канал драйвер не трогает\n";
     SelftestFailingDriver::$sent = 0;

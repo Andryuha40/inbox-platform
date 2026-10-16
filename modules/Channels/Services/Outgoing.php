@@ -26,6 +26,15 @@ class Outgoing
         }, 20, 3);
     }
 
+    /**
+     * Ответ из почтового окна диалога: ядро поднимает действие через 15 секунд
+     * (время на «Отменить»).
+     *
+     * Ядро отдаёт не один ответ, а всю переписку до него — сообщения клиента и все
+     * прежние ответы сотрудников, от новых к старым. Отправлять из этого списка всё,
+     * что похоже на ответ, — значит на каждый новый ответ заново слать клиенту всю
+     * историю. Нужен ровно один: самый новый, ради которого действие и поднято.
+     */
     public static function handle(string $driverClass, $conversation, $threads): void
     {
         if (!$conversation || !class_exists($driverClass)) {
@@ -36,37 +45,106 @@ class Outgoing
             return;
         }
 
-        $driver = new $driverClass();
-        // Ядро отдаёт сообщения от новых к старым, а в чате порядок важен.
-        foreach (array_reverse(self::listOf($threads)) as $thread) {
-            if (!is_object($thread) || !isset($thread->type)) {
-                continue;
+        // Самый новый ответ — по номеру, а не по месту в списке: ядро сортирует по времени,
+        // и у сообщений одной секунды порядок не определён.
+        $latest = null;
+        foreach (self::listOf($threads) as $item) {
+            if (is_object($item) && !empty($item->id) && (int) ($item->type ?? 0) === Thread::TYPE_MESSAGE
+                && (!$latest || (int) $item->id > (int) $latest->id)) {
+                $latest = $item;
             }
-            if ((int) $thread->type !== Thread::TYPE_MESSAGE) {
-                continue;   // заметки для коллег клиенту не отправляются
-            }
-            $text = self::plainText((string) $thread->body);
-            $files = self::filesOf($thread);
-            $error = '';
-            if ($text === '' && !$files) {
-                // Отправлять нечего: ни текста, ни файла. Раньше это молча считалось
-                // успехом, и сотрудник был уверен, что клиент получил ответ.
-                $sent = false;
-                $error = 'в ответе нет ни текста, ни файла';
-            } else {
-                try {
-                    $sent = (bool) $driver->send($conversation, $text, $files);
-                } catch (\Throwable $e) {
-                    $sent = false;
-                    $error = $e->getMessage();
-                    \Log::error('[channels] отправка в канал '.$driverClass::key().': '.$e->getMessage());
+        }
+        if (!$latest) {
+            return;
+        }
+        // Берём сообщение из базы заново: за 15 секунд сотрудник мог нажать «Отменить» —
+        // тогда сообщения уже нет или оно снова черновик, и отправлять нечего.
+        $thread = Thread::find($latest->id);
+        if (!$thread || (int) $thread->state !== Thread::STATE_PUBLISHED) {
+            return;
+        }
+
+        self::deliver($driverClass, $conversation, $thread);
+    }
+
+    /**
+     * Отправить одно сообщение сотрудника в канал — сразу, без ожидания.
+     *
+     * Сюда приходят и раздел «Мессенджеры» (отправка сразу по нажатию), и почтовое окно
+     * диалога (через 15 секунд). Одно и то же сообщение может прийти обоими путями:
+     * ответ из раздела ядро тоже поставит в очередь. Поэтому сообщение сначала
+     * занимается в channel_messages — отправит только первый, второй увидит отметку.
+     *
+     * @return array ['sent' => bool, 'error' => string]; 'skipped' => true — уже отправлено
+     */
+    public static function deliver(string $driverClass, $conversation, $thread): array
+    {
+        if ((int) $thread->type !== Thread::TYPE_MESSAGE) {
+            // Заметки для коллег и сообщения клиента клиенту не отправляются.
+            return ['sent' => false, 'error' => '', 'skipped' => true];
+        }
+        if (!self::claim((int) $driverClass::code(), $thread)) {
+            return ['sent' => false, 'error' => '', 'skipped' => true];
+        }
+
+        $text = self::plainText((string) $thread->body);
+        $files = self::filesOf($thread);
+        $error = '';
+        if ($text === '' && !$files) {
+            // Отправлять нечего: ни текста, ни файла. Раньше это молча считалось
+            // успехом, и сотрудник был уверен, что клиент получил ответ.
+            $sent = false;
+            $error = 'в ответе нет ни текста, ни файла';
+        } else {
+            try {
+                $sent = (bool) (new $driverClass())->send($conversation, $text, $files);
+                if (!$sent) {
+                    $error = 'мессенджер не принял сообщение';
                 }
+            } catch (\Throwable $e) {
+                $sent = false;
+                $error = $e->getMessage();
+                \Log::error('[channels] отправка в канал '.$driverClass::key().': '.$e->getMessage());
             }
-            if (!$sent) {
-                // Молчаливая потеря ответа — худшее, что может случиться: сотрудник
-                // уверен, что клиент прочитал. Поэтому неудача видна прямо в диалоге.
-                self::note($conversation, $thread, $driverClass::title(), $error);
+        }
+        if (!$sent) {
+            // Молчаливая потеря ответа — худшее, что может случиться: сотрудник
+            // уверен, что клиент прочитал. Поэтому неудача видна прямо в диалоге.
+            self::note($conversation, $thread, $driverClass::title(), $error);
+        }
+
+        return ['sent' => $sent, 'error' => $error];
+    }
+
+    /**
+     * Занять сообщение для отправки. Уникальный индекс channel_messages пускает только
+     * первого: второй путь (очередь ядра после раздела «Мессенджеры») получает отказ.
+     * Таблицы нет (миграция не применена) — отправляем без защиты: лучше редкий дубль,
+     * чем неотправленный ответ.
+     */
+    private static function claim(int $channelCode, $thread): bool
+    {
+        try {
+            \DB::table('channel_messages')->insert([
+                'channel'         => $channelCode,
+                'external_id'     => 'out:'.$thread->id,
+                'thread_id'       => $thread->id,
+                'conversation_id' => $thread->conversation_id,
+                'created_at'      => now(),
+            ]);
+
+            return true;
+        } catch (\Illuminate\Database\QueryException $e) {
+            if ((string) $e->getCode() === '23000') {
+                return false;
             }
+            \Log::error('[channels] отметка отправки: '.$e->getMessage());
+
+            return true;
+        } catch (\Throwable $e) {
+            \Log::error('[channels] отметка отправки: '.$e->getMessage());
+
+            return true;
         }
     }
 

@@ -4,6 +4,7 @@ namespace Modules\Channels\Providers;
 
 use Illuminate\Support\ServiceProvider;
 use Modules\Channels\Services\ChannelRegistry;
+use Modules\Channels\Services\Messenger;
 
 /**
  * Каналы связи кроме почты.
@@ -68,6 +69,63 @@ class ChannelsServiceProvider extends ServiceProvider
                 \Log::error('[channels] скрипт интерфейса: '.$e->getMessage());
             }
         }, 20, 1);
+
+        // Раздел «Мессенджеры» в верхнем меню — перед «Задачами» (у них приоритет 20).
+        \Eventy::addAction('menu.append', function () {
+            try {
+                if (Messenger::channelMailboxes()) {
+                    echo view(self::ALIAS.'::partials.menu')->render();
+                }
+            } catch (\Throwable $e) {
+                \Log::error('[channels] пункт меню: '.$e->getMessage());
+            }
+        }, 10, 1);
+
+        // Почта отдельно, мессенджеры отдельно: ящик канала — служебный, писем в нём нет,
+        // и в списке почтовых ящиков (меню «Почта» и панель) ему не место. Переписка
+        // из него живёт в разделе «Мессенджеры». В «Управление → Почтовые ящики» он
+        // остаётся: там его права и настройки.
+        $hideChannelMailboxes = function ($mailboxes) {
+            try {
+                $ids = array_values(Messenger::channelMailboxes());
+                if (!$ids || !$mailboxes) {
+                    return $mailboxes;
+                }
+
+                return $mailboxes->reject(function ($m) use ($ids) {
+                    return in_array((int) $m->id, $ids, true);
+                })->values();
+            } catch (\Throwable $e) {
+                \Log::error('[channels] скрытие ящика канала: '.$e->getMessage());
+
+                return $mailboxes;
+            }
+        };
+        \Eventy::addFilter('menu.mailboxes', $hideChannelMailboxes, 20, 1);
+        \Eventy::addFilter('dashboard.mailboxes', $hideChannelMailboxes, 20, 1);
+
+        // Ссылки на чат из уведомлений, поиска и истории клиента ведут в почтовое окно
+        // диалога. Чат из мессенджера открываем в разделе «Мессенджеры». Почтовое окно
+        // (назначение, задачи, история) открывается оттуда кнопкой «Карточка»: она ставит
+        // в сессии отметку, и пока человек работает в карточке, его не уводим. Параметром
+        // в адресе это не сделать — ядро по пути несколько раз перенаправляет диалог
+        // (уточняет папку, «Назначенные» → «Мои») и отбрасывает лишние параметры.
+        \Eventy::addAction('conversation.view.start', function ($conversation, $request = null) {
+            if (!$conversation || !(int) $conversation->channel) {
+                return;
+            }
+            if (session(Messenger::CARD_SESSION.$conversation->id)) {
+                return;
+            }
+            if (!ChannelRegistry::byCode((int) $conversation->channel)
+                || (int) $conversation->state !== \App\Conversation::STATE_PUBLISHED
+                || ($request && ($request->ajax() || !$request->isMethod('get')))) {
+                return;
+            }
+            throw new \Illuminate\Http\Exceptions\HttpResponseException(
+                redirect()->route('channels.messenger.chat', ['id' => $conversation->id])
+            );
+        }, 20, 2);
 
         // Название канала в карточке диалога: ядро хранит только числовой код.
         \Eventy::addFilter('channel.name', function ($name, $channel) {
