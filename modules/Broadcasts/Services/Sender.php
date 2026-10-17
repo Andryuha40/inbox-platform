@@ -235,6 +235,8 @@ class Sender
 
             return;
         }
+        // Картинку читаем один раз на порцию, а не на каждого получателя.
+        $image = self::image($b);
         foreach ($rows as $row) {
             $customerId = (int) str_replace('customer:', '', $row->target);
             $customer = Customer::find($customerId);
@@ -252,8 +254,10 @@ class Sender
                 if ($b->telegram_stop_hint) {
                     $text .= "\n\n— Чтобы не получать рассылки, отправьте /stop";
                 }
+                $text = trim($text);
                 [$conversation, $thread] = Intake::outgoing($driver::code(), (int) $account->mailbox_id, $customer,
-                    nl2br(e($text)), (int) $b->created_by, 'Рассылка: '.$b->name);
+                    $text !== '' ? nl2br(e($text)) : e('Картинка'), (int) $b->created_by, 'Рассылка: '.$b->name,
+                    $image ? [$image] : []);
                 $result = Outgoing::deliver($driver, $conversation, $thread);
                 if (!empty($result['sent'])) {
                     self::mark($row->id, 'sent', null, (int) $conversation->id);
@@ -271,6 +275,27 @@ class Sender
                 \Log::error('[broadcasts] Telegram '.$row->target.': '.$e->getMessage());
             }
         }
+    }
+
+    /** Картинка рассылки для Telegram: ['name', 'mime', 'content'] или null. */
+    public static function image($b): ?array
+    {
+        $path = (string) ($b->telegram_image ?? '');
+        if ($path === '') {
+            return null;
+        }
+        $full = storage_path('app/'.$path);
+        if (!is_file($full)) {
+            \Log::error('[broadcasts] нет файла картинки рассылки '.$b->id.': '.$path);
+
+            return null;
+        }
+
+        return [
+            'name'    => (string) ($b->telegram_image_name ?: basename($full)),
+            'mime'    => (string) ($b->telegram_image_mime ?: 'image/jpeg'),
+            'content' => (string) file_get_contents($full),
+        ];
     }
 
     private static function finishIfDone($b): void

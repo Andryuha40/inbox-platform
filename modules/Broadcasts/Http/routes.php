@@ -16,6 +16,7 @@ Route::group([
     Route::post('/{id}/start', 'BroadcastsController@start')->where('id', '[0-9]+')->name('broadcasts.start');
     Route::post('/{id}/pause', 'BroadcastsController@pause')->where('id', '[0-9]+')->name('broadcasts.pause');
     Route::post('/{id}/delete', 'BroadcastsController@destroy')->where('id', '[0-9]+')->name('broadcasts.destroy');
+    Route::get('/{id}/image', 'BroadcastsController@image')->where('id', '[0-9]+')->name('broadcasts.image');
     Route::get('/{id}/progress', 'BroadcastsController@progress')->where('id', '[0-9]+')->name('broadcasts.progress');
 
     Route::get('/lists', 'ListsController@index')->name('broadcasts.lists');

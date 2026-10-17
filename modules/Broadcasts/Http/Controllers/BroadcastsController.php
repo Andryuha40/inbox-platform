@@ -59,6 +59,7 @@ class BroadcastsController extends Controller
             'account_id'         => null,
             'telegram_body'      => "Здравствуйте, {имя}!\n\n",
             'telegram_stop_hint' => true,
+            'telegram_image'     => null,
             'email_rate'         => 10,
             'status'             => 'draft',
         ]);
@@ -77,7 +78,7 @@ class BroadcastsController extends Controller
     public function store(Request $request)
     {
         $this->guard();
-        $data = $this->validated($request);
+        $data = $this->validated($request) + $this->imageFields($request, null);
         $id = DB::table('broadcasts')->insertGetId($data + [
             'status'     => 'draft',
             'created_by' => auth()->id(),
@@ -96,7 +97,8 @@ class BroadcastsController extends Controller
 
             return redirect()->route('broadcasts.show', ['id' => $b->id]);
         }
-        DB::table('broadcasts')->where('id', $b->id)->update($this->validated($request) + ['updated_at' => now()]);
+        DB::table('broadcasts')->where('id', $b->id)->update($this->validated($request) + $this->imageFields($request, $b)
+            + ['updated_at' => now()]);
 
         return redirect()->route('broadcasts.show', ['id' => $b->id]);
     }
@@ -192,6 +194,57 @@ class BroadcastsController extends Controller
         return redirect()->route('broadcasts.index');
     }
 
+    /** Картинка рассылки — для предпросмотра на странице рассылки. */
+    public function image($id)
+    {
+        $b = $this->findOrFail((int) $id);
+        $full = $b->telegram_image ? storage_path('app/'.$b->telegram_image) : '';
+        if ($full === '' || !is_file($full)) {
+            abort(404);
+        }
+
+        return response()->file($full, ['Content-Type' => $b->telegram_image_mime ?: 'image/jpeg',
+                                        'Cache-Control' => 'private, max-age=3600']);
+    }
+
+    /**
+     * Картинка из формы: новая заменяет прежнюю, «убрать» — удаляет. Файл кладём вне
+     * публичной папки: до запуска рассылка — черновик, и картинку видят только сотрудники.
+     */
+    private function imageFields(Request $request, $b): array
+    {
+        $old = $b ? (string) $b->telegram_image : '';
+        $drop = function () use ($old) {
+            if ($old !== '' && is_file(storage_path('app/'.$old))) {
+                @unlink(storage_path('app/'.$old));
+            }
+        };
+        if ($request->hasFile('telegram_image')) {
+            $file = $request->file('telegram_image');
+            $ext = strtolower($file->getClientOriginalExtension() ?: 'jpg');
+            $path = 'broadcasts/'.bin2hex(random_bytes(10)).'.'.preg_replace('/[^a-z0-9]/', '', $ext);
+            $dir = storage_path('app/broadcasts');
+            if (!is_dir($dir)) {
+                mkdir($dir, 0775, true);
+            }
+            $file->move($dir, basename($path));
+            $drop();
+
+            return [
+                'telegram_image'      => $path,
+                'telegram_image_name' => mb_substr($file->getClientOriginalName() ?: basename($path), 0, 191),
+                'telegram_image_mime' => $file->getClientMimeType() ?: 'image/jpeg',
+            ];
+        }
+        if ($request->input('telegram_image_remove')) {
+            $drop();
+
+            return ['telegram_image' => null, 'telegram_image_name' => null, 'telegram_image_mime' => null];
+        }
+
+        return [];
+    }
+
     /** Ход отправки — для страницы рассылки, обновляется сам. */
     public function progress($id)
     {
@@ -237,9 +290,12 @@ class BroadcastsController extends Controller
             'subject'       => 'nullable|string|max:255',
             'email_body'    => 'nullable|string|max:20000',
             'telegram_body' => 'nullable|string|max:3800',
+            'telegram_image' => 'nullable|file|mimes:jpeg,jpg,png,webp,gif|max:10240',
             'email_rate'    => 'nullable|integer|min:1|max:120',
         ], [
-            'telegram_body.max' => 'Сообщение в Telegram — не длиннее 3800 знаков (предел Telegram 4096 вместе с подписью).',
+            'telegram_body.max'    => 'Сообщение в Telegram — не длиннее 3800 знаков (предел Telegram 4096 вместе с подписью).',
+            'telegram_image.mimes' => 'Картинка — JPG, PNG, WEBP или GIF.',
+            'telegram_image.max'   => 'Картинка больше 10 МБ — Telegram не примет её как фото.',
         ]);
         $email = (bool) $request->input('send_email');
         $tg = (bool) $request->input('send_telegram');
@@ -251,8 +307,11 @@ class BroadcastsController extends Controller
             || trim((string) $request->input('email_body')) === '')) {
             $errors['subject'] = 'Для письма нужны ящик отправителя, тема и текст.';
         }
-        if ($tg && (!$request->input('account_id') || trim((string) $request->input('telegram_body')) === '')) {
-            $errors['telegram_body'] = 'Для Telegram нужны бот и текст сообщения.';
+        $hasImage = $request->hasFile('telegram_image')
+            || (!$request->input('telegram_image_remove') && $request->route('id')
+                && DB::table('broadcasts')->where('id', (int) $request->route('id'))->value('telegram_image'));
+        if ($tg && (!$request->input('account_id') || (trim((string) $request->input('telegram_body')) === '' && !$hasImage))) {
+            $errors['telegram_body'] = 'Для Telegram нужны бот и текст сообщения или картинка.';
         }
         if ($errors) {
             throw \Illuminate\Validation\ValidationException::withMessages($errors);

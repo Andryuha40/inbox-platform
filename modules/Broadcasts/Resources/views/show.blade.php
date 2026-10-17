@@ -58,7 +58,20 @@
         @if ($b->send_telegram)
             <div class="bc-card">
                 <h3>Сообщение в Telegram @if ($sample)<span class="bc-muted" style="font-weight:normal">— так его увидит {{ $sample->name ?: 'первый получатель' }}</span>@endif</h3>
-                <div style="background:#d9e6f4;border-radius:12px;padding:8px 12px;max-width:460px;white-space:pre-wrap">{{ $previewTelegram.($b->telegram_stop_hint ? "\n\n— Чтобы не получать рассылки, отправьте /stop" : '') }}</div>
+                @php
+                    $tgText = trim($previewTelegram.($b->telegram_stop_hint ? "\n\n— Чтобы не получать рассылки, отправьте /stop" : ''));
+                @endphp
+                <div style="background:#d9e6f4;border-radius:12px;padding:6px;max-width:460px">
+                    @if ($b->telegram_image)
+                        <img src="{{ route('broadcasts.image', ['id' => $b->id]) }}" alt="" style="display:block;max-width:100%;max-height:320px;border-radius:9px">
+                    @endif
+                    @if ($tgText !== '')
+                        <div style="padding:6px 6px 2px;white-space:pre-wrap">{{ $tgText }}</div>
+                    @endif
+                </div>
+                @if ($b->telegram_image && mb_strlen($tgText) > 1024)
+                    <p class="bc-muted" style="margin-top:6px">Текст длиннее 1024 знаков — Telegram пришлёт фото, а следом текст отдельным сообщением.</p>
+                @endif
             </div>
         @endif
 

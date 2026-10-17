@@ -237,6 +237,19 @@ class TelegramDriver implements ChannelDriver
             return false;
         }
 
+        // Одна картинка и короткий текст — одним сообщением: фото с подписью. Так их
+        // присылают люди, и так рассылка с картинкой не распадается на два сообщения.
+        if (count($attachments) === 1 && trim($text) !== '' && mb_strlen($text) <= self::MAX_CAPTION
+            && $this->isPhoto(reset($attachments))) {
+            try {
+                return $this->upload($chatId, reset($attachments), $text);
+            } catch (\Throwable $e) {
+                \Log::error('[telegram] фото с подписью: '.$this->redact($e->getMessage()));
+
+                return false;
+            }
+        }
+
         $ok = true;
         if (trim($text) !== '') {
             $ok = $this->call('sendMessage', [
@@ -345,61 +358,98 @@ class TelegramDriver implements ChannelDriver
     /** Telegram принимает фото методом sendPhoto не крупнее 10 МБ. */
     const MAX_PHOTO = 10000000;
 
+    /** Подпись к фото у Telegram короче обычного сообщения. */
+    const MAX_CAPTION = 1024;
+
+    /** Сколько помнить номер загруженной картинки: дней. */
+    const FILE_ID_DAYS = 30;
+
+    private function isPhoto($attachment): bool
+    {
+        return is_object($attachment) && strpos((string) ($attachment->mime_type ?? ''), 'image/') === 0
+            && (int) ($attachment->size ?? 0) <= self::MAX_PHOTO;
+    }
+
     /**
      * Отправка вложения ответа.
      *
      * Картинку шлём как фото: документом она приходит клиенту файлом, который надо
      * открывать отдельно, — в чате это выглядит странно. Если Telegram фото не принял
      * (слишком большое или формат не тот), отправляем тот же файл документом.
+     *
+     * Одну и ту же картинку (рассылка на сотни человек) второй раз не загружаем:
+     * Telegram выдаёт загруженному файлу номер, и дальше фото отправляется по номеру —
+     * мгновенно и без лишнего трафика.
      */
-    private function upload(string $chatId, $attachment): bool
+    private function upload(string $chatId, $attachment, string $caption = ''): bool
     {
         $content = method_exists($attachment, 'getFileContents') ? $attachment->getFileContents() : null;
         if (!$content) {
+            $this->lastError = 'файл вложения не найден на сервере';
+
             return false;
         }
         $name = (string) ($attachment->file_name ?: 'file');
         $mime = (string) ($attachment->mime_type ?? '');
+        $caption = mb_substr($caption, 0, self::MAX_CAPTION);
 
-        if (strpos($mime, 'image/') === 0 && strlen($content) <= self::MAX_PHOTO
-            && $this->post('sendPhoto', $chatId, 'photo', $content, $name)) {
-            return true;
-        }
+        if (strpos($mime, 'image/') === 0 && strlen($content) <= self::MAX_PHOTO) {
+            $cacheKey = 'telegram:photo:'.($this->account ? $this->account->id : 0).':'.md5($content);
+            $fileId = (string) \Cache::get($cacheKey, '');
+            if ($fileId !== '') {
+                $params = ['chat_id' => $chatId, 'photo' => $fileId];
+                if ($caption !== '') {
+                    $params['caption'] = $caption;
+                }
+                if ($this->call('sendPhoto', $params) !== null) {
+                    return true;
+                }
+                \Cache::forget($cacheKey);   // номер устарел — загрузим заново
+            }
+            $result = $this->post('sendPhoto', $chatId, 'photo', $content, $name, $caption);
+            if ($result !== null) {
+                $sizes = $result['result']['photo'] ?? [];
+                $last = is_array($sizes) && $sizes ? end($sizes) : null;
+                if (!empty($last['file_id'])) {
+                    \Cache::put($cacheKey, (string) $last['file_id'], self::FILE_ID_DAYS * 24 * 60);
+                }
 
-        return $this->post('sendDocument', $chatId, 'document', $content, $name);
-    }
-
-    private function post(string $method, string $chatId, string $field, string $content, string $name): bool
-    {
-        try {
-            $response = $this->client()->post(self::API.'/bot'.$this->token().'/'.$method, [
-                'multipart' => [
-                    ['name' => 'chat_id', 'contents' => $chatId],
-                    ['name' => $field, 'contents' => $content, 'filename' => $name],
-                ],
-            ]);
-            if ($response->getStatusCode() === 200) {
                 return true;
             }
+        }
+
+        return $this->post('sendDocument', $chatId, 'document', $content, $name, $caption) !== null;
+    }
+
+    /** Загрузка файла. Возвращает ответ Telegram или null при неудаче. */
+    private function post(string $method, string $chatId, string $field, string $content, string $name, string $caption = ''): ?array
+    {
+        try {
+            $parts = [
+                ['name' => 'chat_id', 'contents' => $chatId],
+                ['name' => $field, 'contents' => $content, 'filename' => $name],
+            ];
+            if ($caption !== '') {
+                $parts[] = ['name' => 'caption', 'contents' => $caption];
+            }
+            $response = $this->client()->post(self::API.'/bot'.$this->token().'/'.$method, ['multipart' => $parts]);
             $body = (string) $response->getBody();
             $data = json_decode($body, true);
+            if ($response->getStatusCode() === 200 && is_array($data) && !empty($data['ok'])) {
+                return $data;
+            }
             $this->lastError = (string) ($data['description'] ?? ('ответ '.$response->getStatusCode()));
             \Log::error('[telegram] '.$method.': '.$this->redact($body));
 
-            return false;
+            return null;
         } catch (\Throwable $e) {
             $this->lastError = 'нет связи с Telegram';
             \Log::error('[telegram] '.$method.': '.$this->redact($e->getMessage()));
 
-            return false;
+            return null;
         }
     }
 
-    /**
-     * Токен бота убирается из всего, что пишется в журнал. Адрес запроса к Telegram
-     * содержит токен целиком, а текст сетевой ошибки — этот адрес: без очистки токен,
-     * то есть полный доступ к боту, оседал бы в журнале приложения.
-     */
     /** Причина последней неудачи — для отчёта рассылки и заметки в чате. */
     public function lastError(): string
     {

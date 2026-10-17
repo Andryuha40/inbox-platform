@@ -211,7 +211,7 @@ class Intake
      * @return array [Conversation, Thread]
      */
     public static function outgoing(int $channelCode, int $mailboxId, Customer $customer, string $html, int $userId,
-                                    string $subject = ''): array
+                                    string $subject = '', array $attachments = []): array
     {
         $conversation = self::openConversation($customer->id, $mailboxId, $channelCode);
         if (!$conversation) {
@@ -239,6 +239,11 @@ class Intake
             'source_type'        => Thread::SOURCE_TYPE_WEB,
             'customer_id'        => $customer->id,
         ]);
+        // Картинка рассылки — вложением сообщения: так её отправит драйвер и покажет лента.
+        $attachments = self::saneAttachments($attachments);
+        if ($attachments) {
+            self::saveAttachments($attachments, $conversation, $thread);
+        }
         $conversation = $conversation->fresh();
         if ((int) $conversation->status !== Conversation::STATUS_PENDING) {
             // Ждём ответа клиента — чат не должен висеть «ждёт ответа» у сотрудников.

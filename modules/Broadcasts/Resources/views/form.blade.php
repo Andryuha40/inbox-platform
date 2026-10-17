@@ -13,7 +13,7 @@
         </div>
     @endif
 
-    <form method="POST" action="{{ $b->id ? route('broadcasts.update', ['id' => $b->id]) : route('broadcasts.store') }}">
+    <form method="POST" action="{{ $b->id ? route('broadcasts.update', ['id' => $b->id]) : route('broadcasts.store') }}" enctype="multipart/form-data">
         {{ csrf_field() }}
 
         <div class="bc-card">
@@ -99,6 +99,22 @@
                     <textarea class="form-control" name="telegram_body" rows="7" maxlength="3800">{{ old('telegram_body', $b->telegram_body) }}</textarea>
                     <p class="help-block">Сообщение ляжет в чат с человеком в «Мессенджерах» — его ответ придёт туда же, с контекстом.</p>
                 </div>
+                <div class="form-group">
+                    <label>Картинка</label>
+                    @if (!empty($b->telegram_image))
+                        <div class="bc-actions" style="margin-bottom:6px">
+                            <img src="{{ route('broadcasts.image', ['id' => $b->id]) }}" alt="" style="max-width:160px;max-height:120px;border-radius:8px;border:1px solid #e3e8eb">
+                            <label style="font-weight:normal"><input type="checkbox" name="telegram_image_remove" value="1"> убрать картинку</label>
+                        </div>
+                    @endif
+                    <input type="file" name="telegram_image" id="bc-image" accept="image/jpeg,image/png,image/webp,image/gif">
+                    <img id="bc-image-preview" alt="" style="display:none;max-width:160px;max-height:120px;border-radius:8px;margin-top:6px">
+                    <p id="bc-image-warn" class="text-danger" style="display:none;margin-top:6px">Картинка больше 10 МБ — Telegram не примет её как фото. Уменьшите её и выберите снова.</p>
+                    <p class="help-block">
+                        JPG, PNG или WEBP до 10 МБ. С текстом до 1024 знаков картинка и текст уйдут одним сообщением —
+                        фото с подписью; длиннее — фото, а следом текст. Можно и одну картинку без текста.
+                    </p>
+                </div>
                 <div class="checkbox">
                     <label><input type="checkbox" name="telegram_stop_hint" value="1" @if (old('telegram_stop_hint', $b->telegram_stop_hint)) checked @endif>
                         Добавить строку «Чтобы не получать рассылки, отправьте /stop»</label>
@@ -114,6 +130,29 @@
 </div>
 
 <script {!! \Helper::cspNonceAttr() !!}>
+    // Предпросмотр выбранной картинки до сохранения.
+    var imgInput = document.getElementById('bc-image');
+    if (imgInput) {
+        imgInput.addEventListener('change', function () {
+            var prev = document.getElementById('bc-image-preview');
+            var f = imgInput.files && imgInput.files[0];
+            var warn = document.getElementById('bc-image-warn');
+            warn.style.display = 'none';
+            if (f && f.size > 10 * 1024 * 1024) {
+                warn.style.display = 'block';
+                imgInput.value = '';
+            }
+            f = imgInput.files && imgInput.files[0];
+            prev.style.display = 'none';
+            if (f) {
+                // Через FileReader, а не ссылку blob: такая ссылка открывается не во всех браузерах.
+                var reader = new FileReader();
+                reader.onload = function () { prev.src = reader.result; prev.style.display = 'block'; };
+                reader.readAsDataURL(f);
+            }
+        });
+    }
+
     // Части формы показываются, только когда отмечен их канал.
     document.querySelectorAll('[data-toggle-part]').forEach(function (box) {
         var part = document.getElementById(box.getAttribute('data-toggle-part'));

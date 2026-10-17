@@ -612,7 +612,10 @@
             chip.className = 'ch-chip';
             if (f.type.indexOf('image/') === 0) {
                 var img = document.createElement('img');
-                img.src = URL.createObjectURL(f);
+                // Через FileReader, а не ссылку blob: такая ссылка открывается не во всех браузерах.
+                var reader = new FileReader();
+                reader.onload = function () { img.src = reader.result; };
+                reader.readAsDataURL(f);
                 chip.appendChild(img);
             } else {
                 var ico = document.createElement('i');
