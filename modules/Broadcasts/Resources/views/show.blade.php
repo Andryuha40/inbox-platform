@@ -19,7 +19,7 @@
             Список «{{ $list ? $list->name : 'удалён' }}»
             @if ($list) · <a href="{{ route('broadcasts.lists.show', ['id' => $list->id]) }}">открыть</a>@endif
             @if ($b->send_email && $mailbox) · письма с {{ $mailbox->email }}@endif
-            @if ($account) · бот {{ $account->name }}@endif
+            @if ($account) · {{ \Modules\Broadcasts\Services\Sender::startsChats($account) ? 'аккаунт' : 'бот' }} {{ $account->name }}@endif
         </div>
     </div>
 
@@ -42,8 +42,13 @@
             </div>
             @if (!empty($summary['telegram']['skipped']) && $b->send_telegram)
                 <p class="bc-muted" style="margin-top:10px">
-                    Тем, кто не писал боту, Telegram не даст написать первым. Пригласите их ссылкой
-                    <span class="bc-code">{ссылка_на_бота}</span> в письме — после «Запустить» они попадут в рассылку.
+                    @if ($account && \Modules\Broadcasts\Services\Sender::startsChats($account))
+                        Личный аккаунт находит людей по @имени или номеру телефона — без них написать некуда.
+                    @else
+                        Тем, кто не писал боту, Telegram не даст написать первым. Пригласите их ссылкой
+                        <span class="bc-code">{ссылка_на_бота}</span> в письме — после «Запустить» они попадут в рассылку.
+                        Или выберите личный аккаунт Telegram: он может написать первым.
+                    @endif
                 </p>
             @endif
         </div>
@@ -52,7 +57,16 @@
             <div class="bc-card">
                 <h3>Письмо @if ($sample)<span class="bc-muted" style="font-weight:normal">— так его увидит {{ $sample->name ?: $sample->email }}</span>@endif</h3>
                 <div><span class="bc-muted">Тема:</span> {{ $previewSubject }}</div>
-                <div style="margin-top:8px;border:1px solid #eef2f5;border-radius:6px;padding:12px 14px">{!! \Modules\Broadcasts\Services\Placeholders::textToHtml($previewEmail) !!}</div>
+                @if (count($emailFiles))
+                    <div style="margin-top:4px"><span class="bc-muted">Вложения:</span>
+                        @foreach ($emailFiles as $i => $f)
+                            <a href="{{ route('broadcasts.file', ['id' => $b->id, 'n' => $i]) }}">{{ $f['name'] }}</a>@if (!$loop->last), @endif
+                        @endforeach
+                    </div>
+                @endif
+                {{-- Письмо в отдельной рамке без скриптов: его стили не смешиваются со стилями страницы. --}}
+                <iframe sandbox="allow-popups allow-popups-to-escape-sandbox" srcdoc="{{ $previewEmail }}" title="Письмо"
+                        style="width:100%;height:560px;border:1px solid #eef2f5;border-radius:6px;margin-top:8px;background:#f4f6f8"></iframe>
             </div>
         @endif
         @if ($b->send_telegram)
@@ -96,6 +110,9 @@
             </form>
         </div>
     @else
+        @if ($b->status === 'paused' && !empty($b->pause_reason))
+            <div class="alert alert-warning">{{ $b->pause_reason }}</div>
+        @endif
         <div class="bc-card">
             <h3>Ход отправки</h3>
             <div class="bc-stats" id="bc-progress">
@@ -116,8 +133,18 @@
                     </div>
                 @endforeach
             </div>
-            @if ($b->status === 'running' && $b->send_email)
-                <p class="bc-muted" style="margin-top:10px">Письма уходят по {{ $b->email_rate }} в минуту, сообщения в Telegram — до {{ \Modules\Broadcasts\Services\Sender::TELEGRAM_PER_MINUTE }} в минуту. Страницу можно закрыть — отправка идёт на сервере.</p>
+            @if ($b->status === 'running')
+                <p class="bc-muted" style="margin-top:10px">
+                    @if ($b->send_email)Письма уходят по {{ $b->email_rate }} в минуту.@endif
+                    @if ($b->send_telegram && $account)
+                        @if (\Modules\Broadcasts\Services\Sender::startsChats($account))
+                            Сообщения с личного аккаунта — по 2 в минуту с паузами, чтобы Telegram не счёл их спамом.
+                        @else
+                            Сообщения в Telegram — до {{ \Modules\Broadcasts\Services\Sender::TELEGRAM_PER_MINUTE }} в минуту.
+                        @endif
+                    @endif
+                    Страницу можно закрыть — отправка идёт на сервере.
+                </p>
             @endif
         </div>
 

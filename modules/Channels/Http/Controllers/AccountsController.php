@@ -4,6 +4,7 @@ namespace Modules\Channels\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Modules\Channels\Contracts\NeedsInput;
 use Modules\Channels\Services\Accounts;
 use Modules\Channels\Services\ChannelRegistry;
 
@@ -23,10 +24,14 @@ class AccountsController extends Controller
         $out = [];
         foreach (ChannelRegistry::all() as $key => $driver) {
             $out[] = [
-                'key'    => $key,
-                'title'  => $driver::title(),
-                'noun'   => $driver::accountNoun(),
-                'fields' => $driver::accountFields(),
+                'key'     => $key,
+                'title'   => $driver::title(),
+                'noun'    => $driver::accountNoun(),
+                'fields'  => $driver::accountFields(),
+                // Необязательное у драйвера: пояснение над формой и «чаты видят только вы»
+                // по умолчанию — для личного аккаунта это разумнее, чем открыть всем.
+                'intro'   => method_exists($driver, 'accountIntro') ? $driver::accountIntro() : '',
+                'private' => method_exists($driver, 'privateByDefault') && $driver::privateByDefault(),
             ];
         }
 
@@ -41,6 +46,10 @@ class AccountsController extends Controller
 
         try {
             $account = Accounts::create($driverKey, $input, (bool) $request->input('for_all'), auth()->user());
+        } catch (NeedsInput $e) {
+            // Следующий шаг входа (код из Telegram, пароль): окно спросит ещё поля.
+            return response()->json(['ok' => false, 'step' => true, 'message' => $e->getMessage(),
+                                     'fields' => $e->fields, 'keep' => $e->keep]);
         } catch (\RuntimeException $e) {
             return $this->answer($request, false, $e->getMessage());
         }

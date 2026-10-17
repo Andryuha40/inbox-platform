@@ -36,6 +36,9 @@ class Intake
      *     'created_at'          => время сообщения,
      *     'external_message_id' => идентификатор сообщения в канале — защита от повторов,
      *     'attachments'         => [['name' => ..., 'mime' => ..., 'content' => сырые байты]],
+     *     'direction'           => 'out' — сообщение не от клиента, а клиенту: написано
+     *                              с телефона владельцем личного аккаунта; ложится
+     *                              в переписку ответом сотрудника 'user_id',
      * ]
      *
      * @return Conversation|null диалог, в который легло сообщение; null — повтор или отказ
@@ -90,6 +93,19 @@ class Intake
             ? nl2br(e($text))
             : e(count($attachments) === 1 ? 'Файл без подписи' : 'Файлы без подписи');
         $createdAt = $message['created_at'] ?? now();
+
+        if (($message['direction'] ?? 'in') === 'out') {
+            // Ответ, написанный на телефоне: в переписке он должен быть, иначе сотрудник
+            // увидит вопрос клиента без ответа и ответит второй раз. Ложится без событий
+            // ядра (никаких уведомлений «клиент написал») и с отметкой «уже отправлено».
+            [$conversation, $thread] = self::outgoing($channelCode, $mailboxId, $customer, $body,
+                (int) ($message['user_id'] ?? 0), (string) ($message['subject'] ?? ''), $attachments);
+            Outgoing::markSent($channelCode, $thread);
+            self::bind($claim, $conversation, $thread);
+            self::remember($mailboxId, $customer, $externalId, $message);
+
+            return $conversation;
+        }
 
         $conversation = self::openConversation($customer->id, $mailboxId, $channelCode);
         $new = !$conversation;
@@ -163,6 +179,18 @@ class Intake
         // на каждое сообщение клиента. Своя рассылка поверх дала бы двойные уведомления.
 
         return $conversation;
+    }
+
+    /** Клиент канала по его идентификатору — для «написать первым». */
+    public static function customerFor(int $channelCode, string $externalId, string $name): ?Customer
+    {
+        return self::customer($channelCode, $externalId, $name);
+    }
+
+    /** Запомнить собеседника подключения — для «написать первым» и рассылок. */
+    public static function rememberContact(int $mailboxId, Customer $customer, string $externalId, array $message): void
+    {
+        self::remember($mailboxId, $customer, $externalId, $message);
     }
 
     /**

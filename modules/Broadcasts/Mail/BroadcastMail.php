@@ -3,7 +3,7 @@
 namespace Modules\Broadcasts\Mail;
 
 use Illuminate\Mail\Mailable;
-use Modules\Broadcasts\Services\Placeholders;
+use Modules\Broadcasts\Services\EmailContent;
 
 /**
  * Письмо рассылки — каждому отдельно, не копией: адреса получателей друг другу не видны.
@@ -15,15 +15,24 @@ class BroadcastMail extends Mailable
 {
     public $mailbox;
     public $mailSubject;
-    public $text;
+    public $mailBody;
     public $unsubscribeUrl;
+    public $format;
+    public $mailFiles;
 
-    public function __construct($mailbox, string $subject, string $text, string $unsubscribeUrl)
+    /**
+     * @param string $body   текст после подстановок — в формате $format (см. EmailContent)
+     * @param array  $files  вложения: [['path' => от storage/app, 'name', 'mime'], ...]
+     */
+    public function __construct($mailbox, string $subject, string $body, string $unsubscribeUrl,
+                                string $format = EmailContent::FORMAT_TEXT, array $files = [])
     {
         $this->mailbox = $mailbox;
         $this->mailSubject = $subject;
-        $this->text = $text;
+        $this->mailBody = $body;
         $this->unsubscribeUrl = $unsubscribeUrl;
+        $this->format = $format;
+        $this->mailFiles = $files;
     }
 
     public function build()
@@ -44,16 +53,18 @@ class BroadcastMail extends Mailable
         });
 
         $from = method_exists($this->mailbox, 'getMailFrom') ? $this->mailbox->getMailFrom() : [];
-        $plain = $this->text.($unsubscribe !== '' ? "\n\n—\nОтписаться от рассылки: ".$unsubscribe : '');
+        $sender = (string) ($from['name'] ?? $this->mailbox->name);
 
-        return $this->from($this->mailbox->email, (string) ($from['name'] ?? $this->mailbox->name))
-            ->replyTo($this->mailbox->email, (string) ($from['name'] ?? $this->mailbox->name))
+        $mail = $this->from($this->mailbox->email, $sender)
+            ->replyTo($this->mailbox->email, $sender)
             ->subject($this->mailSubject)
-            ->view('broadcasts::emails.broadcast', [
-                'body'        => Placeholders::textToHtml($this->text),
-                'unsubscribe' => $unsubscribe,
-                'sender'      => (string) ($from['name'] ?? $this->mailbox->name),
-            ])
-            ->text('broadcasts::emails.broadcast_text', ['plain' => $plain]);
+            ->view('broadcasts::emails.raw', ['html' => EmailContent::document($this->format, $this->mailBody, $unsubscribe, $sender)])
+            ->text('broadcasts::emails.broadcast_text', ['plain' => EmailContent::plain($this->format, $this->mailBody, $unsubscribe)]);
+
+        foreach ($this->mailFiles as $f) {
+            $mail->attach(storage_path('app/'.$f['path']), ['as' => (string) $f['name'], 'mime' => (string) ($f['mime'] ?? '')]);
+        }
+
+        return $mail;
     }
 }

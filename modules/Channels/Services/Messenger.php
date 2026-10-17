@@ -93,6 +93,8 @@ class Messenger
                 'name'    => (string) $a->name,
                 'active'  => (bool) $a->active,
                 'waiting' => $waiting[(int) $a->mailbox_id] ?? 0,
+                // Умеет писать первым (личный аккаунт) — для кнопки «Написать».
+                'start'   => $class && in_array(\Modules\Channels\Contracts\StartsChats::class, class_implements($class) ?: [], true),
             ];
         }
 

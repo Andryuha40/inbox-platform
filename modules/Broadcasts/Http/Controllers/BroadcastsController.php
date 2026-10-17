@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
 use Illuminate\Support\Facades\DB;
 use Modules\Broadcasts\Mail\BroadcastMail;
+use Modules\Broadcasts\Services\EmailContent;
 use Modules\Broadcasts\Services\Placeholders;
 use Modules\Broadcasts\Services\Sender;
 use Modules\Channels\Services\ChannelRegistry;
@@ -22,6 +23,10 @@ class BroadcastsController extends Controller
         'paused'  => 'остановлена',
         'done'    => 'завершена',
     ];
+
+    /** Вложения письма: столько файлов и такого размера почта получателей принимает без проблем. */
+    const MAX_FILES = 5;
+    const MAX_FILE_KB = 10240;
 
     public function index()
     {
@@ -54,7 +59,9 @@ class BroadcastsController extends Controller
             'send_email'         => true,
             'mailbox_id'         => null,
             'subject'            => '',
-            'email_body'         => "Здравствуйте, {имя}!\n\n",
+            'email_body'         => '<p>Здравствуйте, {имя}!</p><p><br></p>',
+            'email_format'       => EmailContent::FORMAT_HTML,
+            'email_files'        => null,
             'send_telegram'      => false,
             'account_id'         => null,
             'telegram_body'      => "Здравствуйте, {имя}!\n\n",
@@ -78,7 +85,7 @@ class BroadcastsController extends Controller
     public function store(Request $request)
     {
         $this->guard();
-        $data = $this->validated($request) + $this->imageFields($request, null);
+        $data = $this->validated($request) + $this->imageFields($request, null) + $this->emailFiles($request, null);
         $id = DB::table('broadcasts')->insertGetId($data + [
             'status'     => 'draft',
             'created_by' => auth()->id(),
@@ -98,7 +105,7 @@ class BroadcastsController extends Controller
             return redirect()->route('broadcasts.show', ['id' => $b->id]);
         }
         DB::table('broadcasts')->where('id', $b->id)->update($this->validated($request) + $this->imageFields($request, $b)
-            + ['updated_at' => now()]);
+            + $this->emailFiles($request, $b) + ['updated_at' => now()]);
 
         return redirect()->route('broadcasts.show', ['id' => $b->id]);
     }
@@ -121,7 +128,12 @@ class BroadcastsController extends Controller
             $vars = Placeholders::forContact($sample, $data['account']);
             $data['sample'] = $sample;
             $data['previewSubject'] = Placeholders::apply((string) $b->subject, $vars, false);
-            $data['previewEmail'] = Placeholders::apply((string) $b->email_body, $vars, false);
+            // Письмо целиком, как в почте получателя, — показывается в отдельной рамке:
+            // стили письма не должны смешиваться со стилями страницы.
+            $sender = $data['mailbox'] ? (string) ($data['mailbox']->getMailFrom()['name'] ?? $data['mailbox']->name) : '';
+            $data['previewEmail'] = EmailContent::document((string) ($b->email_format ?: EmailContent::FORMAT_TEXT),
+                Sender::emailBody($b, $vars), $sample ? Placeholders::unsubscribeUrl($sample) : '#', $sender);
+            $data['emailFiles'] = EmailContent::files($b);
             $data['previewTelegram'] = Placeholders::apply((string) $b->telegram_body, $vars, false);
         } else {
             $data['progress'] = Sender::progress((int) $b->id);
@@ -146,8 +158,10 @@ class BroadcastsController extends Controller
             \Mail::to([['name' => $user->getFullName(), 'email' => $user->email]])->send(new BroadcastMail(
                 $mailbox,
                 '[Проба] '.Placeholders::apply((string) $b->subject, $vars, false),
-                Placeholders::apply((string) $b->email_body, $vars, false),
-                route('broadcasts.show', ['id' => $b->id])
+                Sender::emailBody($b, $vars),
+                route('broadcasts.show', ['id' => $b->id]),
+                (string) ($b->email_format ?: EmailContent::FORMAT_TEXT),
+                EmailContent::files($b)
             ));
         } catch (\Throwable $e) {
             return $this->back($b, false, 'Письмо не ушло: '.mb_substr($e->getMessage(), 0, 300));
@@ -245,6 +259,80 @@ class BroadcastsController extends Controller
         return [];
     }
 
+    /**
+     * Картинка, вставленная в редактор письма: сохраняется сразу и встаёт в письмо ссылкой.
+     * Ответ — адрес картинки для редактора.
+     */
+    public function uploadImage(Request $request)
+    {
+        $this->guard();
+        $file = $request->file('image');
+        if (!$file || !$file->isValid()) {
+            return response()->json(['ok' => false, 'error' => 'Файл не загрузился'], 422);
+        }
+        $ext = strtolower($file->getClientOriginalExtension() ?: '');
+        $mimeExt = array_search((string) $file->getMimeType(), EmailContent::IMAGE_TYPES, true);
+        try {
+            $url = EmailContent::storeImage((string) file_get_contents($file->getRealPath()),
+                isset(EmailContent::IMAGE_TYPES[$ext]) ? $ext : (string) $mimeExt);
+        } catch (\RuntimeException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        }
+
+        return response()->json(['ok' => true, 'url' => $url]);
+    }
+
+    /** Вложение письма — посмотреть, что приложено, до отправки. */
+    public function file($id, $n)
+    {
+        $b = $this->findOrFail((int) $id);
+        $files = EmailContent::files($b);
+        $f = $files[(int) $n] ?? null;
+        if (!$f) {
+            abort(404);
+        }
+
+        return response()->download(storage_path('app/'.$f['path']), $f['name']);
+    }
+
+    /**
+     * Вложения письма: новые добавляются к прежним, отмеченные «убрать» удаляются.
+     * Файлы лежат вне публичной папки: их видят только сотрудники и получатели письма.
+     */
+    private function emailFiles(Request $request, $b): array
+    {
+        $files = $b ? EmailContent::files($b) : [];
+        $remove = array_map('intval', (array) $request->input('email_files_remove', []));
+        $kept = [];
+        foreach ($files as $i => $f) {
+            if (in_array($i, $remove, true)) {
+                @unlink(storage_path('app/'.$f['path']));
+                continue;
+            }
+            $kept[] = $f;
+        }
+        $dir = storage_path('app/broadcasts/files');
+        foreach ((array) $request->file('email_files', []) as $file) {
+            if (!$file || !$file->isValid()) {
+                continue;
+            }
+            if (!is_dir($dir)) {
+                mkdir($dir, 0775, true);
+            }
+            $name = mb_substr($file->getClientOriginalName() ?: 'file', 0, 150);
+            $stored = bin2hex(random_bytes(10)).'.'.(preg_replace('/[^a-z0-9]/', '', strtolower($file->getClientOriginalExtension())) ?: 'bin');
+            $size = (int) $file->getSize();
+            $mime = (string) ($file->getClientMimeType() ?: 'application/octet-stream');
+            $file->move($dir, $stored);
+            $kept[] = ['path' => 'broadcasts/files/'.$stored, 'name' => $name, 'mime' => $mime, 'size' => $size];
+        }
+        if (!$b && !$kept) {
+            return [];
+        }
+
+        return ['email_files' => $kept ? json_encode($kept, JSON_UNESCAPED_UNICODE) : null];
+    }
+
     /** Ход отправки — для страницы рассылки, обновляется сам. */
     public function progress($id)
     {
@@ -271,7 +359,7 @@ class BroadcastsController extends Controller
         if ($b->send_telegram) {
             $account = ChannelRegistry::account((int) $b->account_id);
             if (!$account || !$account->active) {
-                return 'Бот для Telegram не выбран или отключён.';
+                return 'Бот или аккаунт Telegram не выбран или отключён.';
             }
         }
         $summary = Sender::summary(Sender::plan($b));
@@ -288,7 +376,10 @@ class BroadcastsController extends Controller
             'mailbox_id'    => 'nullable|integer|exists:mailboxes,id',
             'account_id'    => 'nullable|integer|exists:channel_accounts,id',
             'subject'       => 'nullable|string|max:255',
-            'email_body'    => 'nullable|string|max:20000',
+            'email_body'    => 'nullable|string|max:2000000',
+            'email_raw'     => 'nullable|string|max:2000000',
+            'email_files'   => 'nullable|array|max:'.self::MAX_FILES,
+            'email_files.*' => 'file|max:'.self::MAX_FILE_KB,
             'telegram_body' => 'nullable|string|max:3800',
             'telegram_image' => 'nullable|file|mimes:jpeg,jpg,png,webp,gif|max:10240',
             'email_rate'    => 'nullable|integer|min:1|max:120',
@@ -296,22 +387,29 @@ class BroadcastsController extends Controller
             'telegram_body.max'    => 'Сообщение в Telegram — не длиннее 3800 знаков (предел Telegram 4096 вместе с подписью).',
             'telegram_image.mimes' => 'Картинка — JPG, PNG, WEBP или GIF.',
             'telegram_image.max'   => 'Картинка больше 10 МБ — Telegram не примет её как фото.',
+            'email_files.max'      => 'К письму — не больше '.self::MAX_FILES.' файлов.',
+            'email_files.*.max'    => 'Файл больше 10 МБ — тяжёлые вложения почта получателей часто не принимает.',
+            'email_body.max'       => 'Письмо слишком большое. Картинки вставляйте кнопкой «Картинка», а не текстом.',
         ]);
         $email = (bool) $request->input('send_email');
         $tg = (bool) $request->input('send_telegram');
+        $format = $request->input('email_format') === EmailContent::FORMAT_RAW ? EmailContent::FORMAT_RAW : EmailContent::FORMAT_HTML;
+        $body = (string) $request->input($format === EmailContent::FORMAT_RAW ? 'email_raw' : 'email_body', '');
+        $body = EmailContent::inlineDataImages(EmailContent::clean($body));
+        // Пустой редактор оставляет <p><br></p> — это не текст письма.
+        $bodyEmpty = trim(html_entity_decode(strip_tags($body), ENT_QUOTES, 'UTF-8')) === '' && stripos($body, '<img') === false;
         $errors = [];
         if (!$email && !$tg) {
             $errors['send_email'] = 'Выберите, куда отправлять: почта, Telegram или оба.';
         }
-        if ($email && (!$request->input('mailbox_id') || trim((string) $request->input('subject')) === ''
-            || trim((string) $request->input('email_body')) === '')) {
+        if ($email && (!$request->input('mailbox_id') || trim((string) $request->input('subject')) === '' || $bodyEmpty)) {
             $errors['subject'] = 'Для письма нужны ящик отправителя, тема и текст.';
         }
         $hasImage = $request->hasFile('telegram_image')
             || (!$request->input('telegram_image_remove') && $request->route('id')
                 && DB::table('broadcasts')->where('id', (int) $request->route('id'))->value('telegram_image'));
         if ($tg && (!$request->input('account_id') || (trim((string) $request->input('telegram_body')) === '' && !$hasImage))) {
-            $errors['telegram_body'] = 'Для Telegram нужны бот и текст сообщения или картинка.';
+            $errors['telegram_body'] = 'Для Telegram нужны бот или аккаунт и текст сообщения или картинка.';
         }
         if ($errors) {
             throw \Illuminate\Validation\ValidationException::withMessages($errors);
@@ -323,7 +421,8 @@ class BroadcastsController extends Controller
             'send_email'         => $email,
             'mailbox_id'         => (int) $request->input('mailbox_id') ?: null,
             'subject'            => trim((string) $request->input('subject')) ?: null,
-            'email_body'         => (string) $request->input('email_body') ?: null,
+            'email_body'         => $bodyEmpty ? null : $body,
+            'email_format'       => $format,
             'send_telegram'      => $tg,
             'account_id'         => (int) $request->input('account_id') ?: null,
             'telegram_body'      => (string) $request->input('telegram_body') ?: null,
@@ -336,15 +435,27 @@ class BroadcastsController extends Controller
     {
         $this->guard();
         $mailboxIds = ChannelRegistry::channelMailboxIds();
+        // Прежние письма простым текстом открываются уже в редакторе — с теми же абзацами и ссылками.
+        if (($b->email_format ?? EmailContent::FORMAT_TEXT) === EmailContent::FORMAT_TEXT) {
+            $b->email_body = trim((string) $b->email_body) !== '' ? Placeholders::textToHtml((string) $b->email_body) : '';
+            $b->email_format = EmailContent::FORMAT_HTML;
+        }
 
         return view('broadcasts::form', [
             'b'         => $b,
+            'files'     => $b->id ? EmailContent::files($b) : [],
             'lists'     => DB::table('broadcast_lists')->orderBy('name')->get(),
             // Письма — только из почтовых ящиков, не из служебных ящиков ботов.
             'mailboxes' => Mailbox::whereNotIn('id', $mailboxIds ?: [0])->orderBy('name')->get(),
             'accounts'  => array_values(array_filter(ChannelRegistry::accounts(), function ($a) {
                 return $a->active;
             })),
+            // Кто из них пишет первым (личный аккаунт), а кто только отвечает (бот).
+            'starters'  => array_values(array_map(function ($a) {
+                return (int) $a->id;
+            }, array_filter(ChannelRegistry::accounts(), function ($a) {
+                return Sender::startsChats($a);
+            }))),
         ]);
     }
 

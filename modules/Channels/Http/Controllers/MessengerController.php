@@ -6,7 +6,9 @@ use App\Conversation;
 use App\Thread;
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Modules\Channels\Contracts\StartsChats;
 use Modules\Channels\Services\ChannelRegistry;
+use Modules\Channels\Services\Intake;
 use Modules\Channels\Services\Messenger;
 use Modules\Channels\Services\Outgoing;
 
@@ -142,6 +144,59 @@ class MessengerController extends Controller
             'delivered' => !empty($result['sent']),
             'error'     => $result['error'] ?? '',
             'messages'  => Messenger::messages($conversation, (int) $thread->id - 1),
+        ]);
+    }
+
+    /**
+     * «Написать» — первым, человеку, который ещё не писал: найти по @имени или номеру,
+     * завести чат и отправить сообщение. Умеют не все подключения: бот Telegram не может
+     * написать первым, личный аккаунт — может.
+     */
+    public function start(Request $request)
+    {
+        $user = auth()->user();
+        $request->validate([
+            'account_id' => 'required|integer',
+            'to'         => 'required|string|max:191',
+            'text'       => 'required|string|max:4000',
+        ], [
+            'to.required'   => 'Кому писать: @имя или номер телефона.',
+            'text.required' => 'Напишите сообщение.',
+        ]);
+        $account = ChannelRegistry::account((int) $request->input('account_id'));
+        if (!$account || !in_array((int) $account->mailbox_id, Messenger::mailboxIdsFor($user), true)) {
+            abort(404);
+        }
+        $driver = ChannelRegistry::driverFor($account);
+        if (!$driver instanceof StartsChats) {
+            return response()->json(['ok' => false, 'error' => $account->name.' не может написать первым — так устроен мессенджер.'], 422);
+        }
+        if (!$account->active) {
+            return response()->json(['ok' => false, 'error' => $account->name.' отключён.'], 422);
+        }
+
+        try {
+            $person = $driver->findPerson((string) $request->input('to'));
+        } catch (\RuntimeException $e) {
+            return response()->json(['ok' => false, 'error' => $e->getMessage()], 422);
+        }
+        $customer = Intake::customerFor($driver::code(), $person['external_id'], $person['name']);
+        if (!$customer) {
+            return response()->json(['ok' => false, 'error' => 'Не удалось завести карточку клиента'], 500);
+        }
+        Intake::rememberContact((int) $account->mailbox_id, $customer, $person['external_id'],
+            ['name' => $person['name'], 'username' => $person['username'] ?? '']);
+
+        $text = trim((string) $request->input('text'));
+        [$conversation, $thread] = Intake::outgoing($driver::code(), (int) $account->mailbox_id, $customer,
+            nl2br(e($text)), (int) $user->id, 'Telegram: '.$person['name']);
+        $result = Outgoing::deliver($driver, $conversation, $thread);
+
+        return response()->json([
+            'ok'        => true,
+            'id'        => (int) $conversation->id,
+            'delivered' => !empty($result['sent']),
+            'error'     => $result['error'] ?? '',
         ]);
     }
 

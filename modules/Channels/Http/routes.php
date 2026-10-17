@@ -29,6 +29,7 @@ Route::group([
     Route::post('/accounts', 'AccountsController@store')->name('channels.accounts.store');
     Route::post('/accounts/{id}/disable', 'AccountsController@disable')->where('id', '[0-9]+')->name('channels.accounts.disable');
     Route::post('/accounts/{id}/enable', 'AccountsController@enable')->where('id', '[0-9]+')->name('channels.accounts.enable');
+    Route::post('/start', 'MessengerController@start')->name('channels.messenger.start');
     Route::get('/{id}', 'MessengerController@index')->where('id', '[0-9]+')->name('channels.messenger.chat');
     Route::post('/{id}/send', 'MessengerController@send')->where('id', '[0-9]+')->name('channels.messenger.send');
     Route::get('/{id}/card', 'MessengerController@card')->where('id', '[0-9]+')->name('channels.messenger.card');

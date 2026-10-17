@@ -39,6 +39,33 @@ class Placeholders
         return str_replace(self::BOT_LINK, $link !== '' ? $link : '', $text);
     }
 
+    /**
+     * Подстановки в письмо с оформлением (HTML). Имя экранируется, а {ссылка_на_бота}
+     * работает и как текст (станет ссылкой), и как адрес ссылки или кнопки: редактор
+     * кодирует фигурные скобки и кириллицу в адресе и может приписать к нему http://.
+     */
+    public static function applyHtml(string $html, array $vars): string
+    {
+        $link = (string) ($vars['botLink'] ?? '');
+        $html = (string) preg_replace_callback('~(\bhref\s*=\s*)(["\'])(.*?)\2~is', function ($m) use ($link) {
+            $url = rawurldecode(html_entity_decode($m[3], ENT_QUOTES, 'UTF-8'));
+            if (mb_strpos($url, self::BOT_LINK) === false) {
+                return $m[0];
+            }
+
+            return $m[1].$m[2].e($link !== '' ? $link : '#').$m[2];
+        }, $html);
+
+        $name = (string) ($vars['name'] ?? '');
+        if ($name === '') {
+            $html = preg_replace('/,?(?:\s|&nbsp;)*\{имя\}/u', '', $html) ?? $html;
+        } else {
+            $html = str_replace(self::NAME, e($name), $html);
+        }
+
+        return str_replace(self::BOT_LINK, $link !== '' ? '<a href="'.e($link).'">'.e($link).'</a>' : '', $html);
+    }
+
     public static function unsubscribeUrl($contact): string
     {
         return route('broadcasts.unsubscribe', ['token' => $contact->token]);

@@ -56,7 +56,8 @@ class ListsController extends Controller
         $optTg = DB::table('broadcast_optouts')->where('kind', 'telegram')->pluck('value')->flip()->all();
         $inviteAccount = null;
         foreach ($accounts as $a) {
-            if ($a->active && $a->setting('username')) {
+            // Приглашение «Запустить» бывает только у бота.
+            if ($a->active && $a->driver === 'telegram' && $a->setting('username')) {
                 $inviteAccount = $a;
                 break;
             }

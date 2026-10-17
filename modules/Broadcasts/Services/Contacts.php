@@ -18,9 +18,10 @@ class Contacts
 {
     /**
      * Разбор вставленного текста или CSV: по человеку на строку, поля через «;», «,» или табуляцию.
-     * В строке узнаём адрес почты, «@имя» или ссылку t.me/имя в Telegram, остальное — имя.
+     * В строке узнаём адрес почты, «@имя» или ссылку t.me/имя в Telegram, номер телефона
+     * (по нему находит человека личный аккаунт Telegram), остальное — имя.
      *
-     * @return array [[name, email, tg_username], ...], число непонятых строк
+     * @return array [[name, email, tg_username, phone], ...], число непонятых строк
      */
     public static function parse(string $text): array
     {
@@ -33,6 +34,7 @@ class Contacts
             }
             $email = '';
             $tg = '';
+            $phone = '';
             $nameParts = [];
             foreach (preg_split('/[;,\t]+/', $line) as $field) {
                 $field = trim($field, " \"'");
@@ -43,11 +45,13 @@ class Contacts
                     $email = mb_strtolower($field);
                 } elseif ($tg === '' && preg_match('~^(?:@|(?:https?://)?t(?:elegram)?\.me/)([A-Za-z0-9_]{5,32})/?$~i', $field, $m)) {
                     $tg = mb_strtolower($m[1]);
+                } elseif ($phone === '' && ($p = self::phone($field)) !== '') {
+                    $phone = $p;
                 } else {
                     $nameParts[] = $field;
                 }
             }
-            if ($email === '' && $tg === '') {
+            if ($email === '' && $tg === '' && $phone === '') {
                 $bad++;   // заголовок таблицы или строка без адреса — писать некуда
                 continue;
             }
@@ -55,10 +59,32 @@ class Contacts
                 'name'        => mb_substr(trim(implode(' ', $nameParts)), 0, 191),
                 'email'       => $email,
                 'tg_username' => $tg,
+                'phone'       => $phone,
             ];
         }
 
         return [$rows, $bad];
+    }
+
+    /**
+     * Номер телефона из поля таблицы — только цифры, с кодом страны: «8 999…» → «7999…».
+     * Пусто, если поле на номер не похоже (год, сумма, индекс).
+     */
+    public static function phone(string $field): string
+    {
+        $field = trim($field);
+        if (!preg_match('/^\+?[\d\s\-().]{10,24}$/', $field)) {
+            return '';
+        }
+        $digits = preg_replace('/\D+/', '', $field);
+        if (strlen($digits) === 11 && $digits[0] === '8' && $field[0] !== '+') {
+            $digits = '7'.substr($digits, 1);   // российский номер, записанный через 8
+        }
+        if (strlen($digits) === 10 && $field[0] !== '+') {
+            $digits = '7'.$digits;               // 999 123-45-67 — без кода страны
+        }
+
+        return strlen($digits) >= 11 && strlen($digits) <= 15 ? $digits : '';
     }
 
     /**
@@ -73,15 +99,17 @@ class Contacts
             return mb_strtolower($e);
         })->flip()->all();
         $usernames = $existing->pluck('tg_username')->filter()->flip()->all();
+        $phones = $existing->pluck('phone')->filter()->flip()->all();
         $customers = $existing->pluck('customer_id')->filter()->flip()->all();
 
         $added = 0;
         foreach ($rows as $r) {
             $email = mb_strtolower(trim((string) ($r['email'] ?? '')));
             $tg = mb_strtolower(ltrim(trim((string) ($r['tg_username'] ?? '')), '@'));
+            $phone = preg_replace('/\D+/', '', (string) ($r['phone'] ?? ''));
             $customerId = (int) ($r['customer_id'] ?? 0) ?: null;
             if (($email !== '' && isset($emails[$email])) || ($tg !== '' && isset($usernames[$tg]))
-                || ($customerId && isset($customers[$customerId]))) {
+                || ($phone !== '' && isset($phones[$phone])) || ($customerId && isset($customers[$customerId]))) {
                 continue;
             }
             if (!$customerId && $tg !== '') {
@@ -92,6 +120,7 @@ class Contacts
                 'name'        => mb_substr(trim((string) ($r['name'] ?? '')), 0, 191) ?: null,
                 'email'       => $email !== '' ? $email : null,
                 'tg_username' => $tg !== '' ? $tg : null,
+                'phone'       => $phone !== '' ? $phone : null,
                 'customer_id' => $customerId,
                 'token'       => self::token(),
                 'created_at'  => now(),
@@ -103,6 +132,9 @@ class Contacts
             }
             if ($tg !== '') {
                 $usernames[$tg] = true;
+            }
+            if ($phone !== '') {
+                $phones[$phone] = true;
             }
             if ($customerId) {
                 $customers[$customerId] = true;
@@ -223,12 +255,18 @@ class Contacts
         DB::table('broadcast_optouts')->where('kind', $kind)->where('value', mb_strtolower($value))->delete();
     }
 
-    /** Личная ссылка на бота: по ней человек «запускает» бота, и тот может ему писать. */
+    /**
+     * Личная ссылка на бота: по ней человек «запускает» бота, и тот может ему писать.
+     * Для личного аккаунта — просто ссылка на чат с ним: ему «запуск» не нужен.
+     */
     public static function inviteLink($contact, $account): string
     {
         $username = $account ? (string) $account->setting('username', '') : '';
         if ($username === '' || !$contact) {
             return '';
+        }
+        if ($account->driver !== 'telegram') {
+            return 'https://t.me/'.$username;
         }
 
         return 'https://t.me/'.$username.'?start=c'.$contact->token;

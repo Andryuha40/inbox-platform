@@ -23,8 +23,8 @@
                 <h3>Добавить вручную или файлом</h3>
                 <form method="POST" action="{{ route('broadcasts.lists.add', ['id' => $list->id]) }}" enctype="multipart/form-data">
                     {{ csrf_field() }}
-                    <textarea class="form-control" name="text" rows="6" placeholder="По человеку на строку: имя, почта, Telegram&#10;Иван Петров; ivan@mail.ru; @ivanp&#10;Мария, maria@yandex.ru&#10;@olga_k"></textarea>
-                    <p class="help-block">Поля — через «;», «,» или табуляцию, в любом порядке. Telegram — как @имя или ссылка t.me/имя. Можно загрузить таблицу CSV из Excel или Google Таблиц.</p>
+                    <textarea class="form-control" name="text" rows="6" placeholder="По человеку на строку: имя, почта, Telegram, телефон&#10;Иван Петров; ivan@mail.ru; @ivanp&#10;Мария, maria@yandex.ru, +7 999 123-45-67&#10;@olga_k"></textarea>
+                    <p class="help-block">Поля — через «;», «,» или табуляцию, в любом порядке. Telegram — как @имя или ссылка t.me/имя. Телефон нужен личному аккаунту Telegram: по номеру он находит человека. Можно загрузить таблицу CSV из Excel или Google Таблиц.</p>
                     <div class="bc-actions">
                         <input type="file" name="file" accept=".csv,.txt,text/csv,text/plain">
                         <button type="submit" class="btn btn-primary">Добавить</button>
@@ -89,6 +89,7 @@
                             </td>
                             <td>
                                 @if ($c->tg_username)<span>{{ '@'.$c->tg_username }}</span><br>@endif
+                                @if ($c->phone)<span>+{{ $c->phone }}</span><br>@endif
                                 @if (count($known))
                                     @foreach ($known as $k)
                                         @php $acc = $accounts->get($k->account_id); @endphp

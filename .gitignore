@@ -13,3 +13,6 @@ backups/
 *.age
 *.pem
 backup-recipient.pub
+
+# Сеансы личного аккаунта Telegram — полный доступ к аккаунту
+tguser-state/

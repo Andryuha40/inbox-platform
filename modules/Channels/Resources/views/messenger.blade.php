@@ -22,6 +22,11 @@
     .ch-side-title { font-size: 18px; font-weight: 600; color: #2a3b47; }
     .ch-add { border: 0; background: var(--brand-accent, #3f6ea8); color: #fff; border-radius: 14px; font-size: 12px; padding: 4px 11px; }
     .ch-add:hover { background: var(--brand-accent-dark, #2f5586); }
+    .ch-side-btns { display: flex; gap: 6px; }
+    .ch-new { border: 1px solid var(--brand-accent, #3f6ea8); background: #fff; color: var(--brand-accent, #3f6ea8); border-radius: 14px; font-size: 12px; padding: 3px 10px; }
+    .ch-new:hover { background: #eef3f8; }
+    .ch-modal-info { background: #eef5fb; border-radius: 6px; padding: 8px 10px; margin-bottom: 10px; font-size: 13px; color: #2f4a63; }
+    .ch-modal-intro { font-size: 12px; color: #6b7a86; margin-bottom: 10px; }
 
     /* Выбор бота и мессенджера */
     .ch-sources { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
@@ -150,9 +155,12 @@
         <div class="ch-side-head">
             <div class="ch-side-titlebar">
                 <span class="ch-side-title">Мессенджеры</span>
-                @if ($isAdmin)
-                    <button type="button" class="ch-add" id="ch-add-bot" title="Подключить ещё одного бота">+ Бот</button>
-                @endif
+                <span class="ch-side-btns">
+                    <button type="button" class="ch-new" id="ch-new-chat" title="Написать первым — по @имени или номеру телефона" hidden>&#9998; Написать</button>
+                    @if ($isAdmin)
+                        <button type="button" class="ch-add" id="ch-add-bot" title="Подключить бота или личный аккаунт Telegram">+ Подключить</button>
+                    @endif
+                </span>
             </div>
             <div class="ch-sources" id="ch-sources" hidden></div>
             <input type="search" class="ch-search" id="ch-search" placeholder="Поиск по имени и тексту" autocomplete="off">
@@ -167,7 +175,7 @@
             @if ($hasChannel)
                 Выберите чат слева
             @elseif ($isAdmin)
-                <span>Ботов пока нет. Нажмите «+ Бот» слева, чтобы подключить первого.</span>
+                <span>Мессенджеры пока не подключены. Нажмите «+ Подключить» слева — бота или личный аккаунт Telegram.</span>
             @else
                 Мессенджеры ещё не подключены или вам не открыт к ним доступ — обратитесь к администратору.
             @endif
@@ -774,7 +782,9 @@
 
     // ---------- Выбор бота и мессенджера
     var ICONS = {
-        telegram: '<svg viewBox="0 0 24 24"><path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.8.8l-4.9-3.6-2.4 2.3c-.3.3-.5.5-1 .5l.3-5 9.2-8.3c.4-.4-.1-.6-.6-.2L6.2 13.1 1.3 11.6c-1-.3-1.1-1 .2-1.5L20.6 2.8c.9-.3 1.6.2 1.3 1.5z"/></svg>'
+        telegram: '<svg viewBox="0 0 24 24"><path d="M21.9 4.3 18.7 19.4c-.2 1-.9 1.3-1.8.8l-4.9-3.6-2.4 2.3c-.3.3-.5.5-1 .5l.3-5 9.2-8.3c.4-.4-.1-.6-.6-.2L6.2 13.1 1.3 11.6c-1-.3-1.1-1 .2-1.5L20.6 2.8c.9-.3 1.6.2 1.3 1.5z"/></svg>',
+        // Личный аккаунт — человек, а не самолётик бота: видно, от чьего имени ответ.
+        tguser: '<svg viewBox="0 0 24 24"><path d="M12 12a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zm0 2.2c-3.6 0-8 1.8-8 4.6V21h16v-2.2c0-2.8-4.4-4.6-8-4.6z"/></svg>'
     };
     var CHAT_ICON = '<svg viewBox="0 0 24 24"><path d="M4 3h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H8l-4 4V5a2 2 0 0 1 2-2z"/></svg>';
 
@@ -806,6 +816,7 @@
         box.innerHTML = html;
         box.hidden = false;
         HAS_CHANNEL = true;
+        $('ch-new-chat').hidden = !startAccounts().length;
         // Первого бота добавили только что — подсказка «ботов пока нет» больше не нужна.
         if (!openId) { placeholder.textContent = 'Выберите чат слева'; }
     }
@@ -849,7 +860,8 @@
         var api = {
             el: back, form: form, close: close,
             error: function (msg) { errEl.textContent = msg; errEl.hidden = !msg; },
-            busy: function (on, label) { okBtn.disabled = on; okBtn.textContent = on ? (label || 'Сохраняем…') : okLabel; }
+            busy: function (on, label) { okBtn.disabled = on; okBtn.textContent = on ? (label || 'Сохраняем…') : okLabel; },
+            okLabel: function (label) { okLabel = label; okBtn.textContent = label; }
         };
         form.addEventListener('submit', function (e) { e.preventDefault(); api.error(''); onOk(api); });
         document.body.appendChild(back);
@@ -858,19 +870,61 @@
         return api;
     }
 
-    // ---------- Добавить бота
-    function fieldsHtml(driver) {
-        return (driver.fields || []).map(function (f) {
-            var name = 'fields[' + f.name + ']';
-            if (f.type === 'checkbox') {
-                return '<div class="checkbox"><label><input type="checkbox" name="' + esc(name) + '" value="1"> ' + esc(f.label) + '</label>'
-                    + (f.help ? '<p class="help-block">' + esc(f.help) + '</p>' : '') + '</div>';
-            }
-            return '<div class="form-group"><label>' + esc(f.label) + '</label>'
-                + '<input class="form-control" name="' + esc(name) + '" type="' + (f.secret ? 'password' : 'text') + '"'
-                + ' autocomplete="' + (f.secret ? 'new-password' : 'off') + '" placeholder="' + esc(f.placeholder || '') + '" required>'
+    // ---------- Добавить бота или аккаунт
+    function fieldHtml(f) {
+        var name = 'fields[' + f.name + ']';
+        if (f.type === 'checkbox') {
+            return '<div class="checkbox" data-field="' + esc(f.name) + '"><label><input type="checkbox" name="' + esc(name) + '" value="1"> ' + esc(f.label) + '</label>'
                 + (f.help ? '<p class="help-block">' + esc(f.help) + '</p>' : '') + '</div>';
-        }).join('');
+        }
+        return '<div class="form-group" data-field="' + esc(f.name) + '"><label>' + esc(f.label) + '</label>'
+            + '<input class="form-control" name="' + esc(name) + '" type="' + (f.secret ? 'password' : 'text') + '"'
+            + ' autocomplete="' + esc(f.autocomplete || (f.secret ? 'new-password' : 'off')) + '" placeholder="' + esc(f.placeholder || '') + '" required>'
+            + (f.help ? '<p class="help-block">' + esc(f.help) + '</p>' : '') + '</div>';
+    }
+    function fieldsHtml(driver) {
+        return (driver.intro ? '<div class="ch-modal-intro">' + esc(driver.intro) + '</div>' : '')
+            + (driver.fields || []).map(fieldHtml).join('');
+    }
+
+    /**
+     * Следующий шаг подключения (код из Telegram, облачный пароль): прежние поля остаются
+     * в форме скрытыми — следующая отправка несёт и их, и новые.
+     */
+    function nextStep(api, step) {
+        var box = api.form.querySelector('[data-fields]');
+        Array.prototype.forEach.call(box.children, function (el) { el.style.display = 'none'; });
+        var sel = api.form.querySelector('select[name="driver"]');
+        if (sel) { sel.closest('.form-group').style.display = 'none'; }
+        var forAll = api.form.querySelector('[data-for-all]');
+        if (forAll) { forAll.style.display = 'none'; }
+        var added = null;
+        (step.fields || []).forEach(function (f) {
+            var old = box.querySelector('[data-field="' + f.name + '"]');
+            if (old) { old.remove(); }
+            box.insertAdjacentHTML('beforeend', fieldHtml(f));
+            added = added || box.lastElementChild;
+        });
+        Object.keys(step.keep || {}).forEach(function (k) {
+            var name = 'fields[' + k + ']';
+            var input = box.querySelector('input[type="hidden"][name="' + name + '"]');
+            if (!input) {
+                input = document.createElement('input');
+                input.type = 'hidden'; input.name = name;
+                box.appendChild(input);
+            }
+            input.value = step.keep[k];
+        });
+        var info = api.form.querySelector('.ch-modal-info');
+        if (!info) {
+            info = document.createElement('div');
+            info.className = 'ch-modal-info';
+            box.parentNode.insertBefore(info, box);
+        }
+        info.textContent = step.message || '';
+        api.okLabel('Продолжить');
+        var first = added ? added.querySelector('input') : null;
+        if (first) { first.focus(); }
     }
 
     function openAddBot() {
@@ -887,11 +941,16 @@
                     + '</select></div>'
                 : '<input type="hidden" name="driver" value="' + esc(drivers[0].key) + '">';
             var body = pick + '<div data-fields>' + fieldsHtml(drivers[0]) + '</div>'
-                + '<div class="checkbox"><label><input type="checkbox" name="for_all" value="1" checked> Чаты бота видят все сотрудники</label>'
+                + '<div class="checkbox" data-for-all><label><input type="checkbox" name="for_all" value="1"' + (drivers[0].private ? '' : ' checked') + '> Чаты видят все сотрудники</label>'
                 + '<p class="help-block">Без галочки — только вы и администраторы. Доступ можно поменять потом в «Настройки → Каналы».</p></div>';
-            var m = modal('Подключить бота', body, 'Подключить', function (api) {
+            var m = modal('Подключить мессенджер', body, 'Подключить', function (api) {
                 api.busy(true, 'Проверяем…');
                 request('POST', BASE + '/accounts', new FormData(api.form)).then(function (res) {
+                    if (res.data.step) {
+                        api.busy(false);
+                        nextStep(api, res.data);
+                        return;
+                    }
                     api.close();
                     var acc = res.data.account;
                     if (acc) {
@@ -910,11 +969,44 @@
                 sel.addEventListener('change', function () {
                     var d = drivers.filter(function (x) { return x.key === sel.value; })[0];
                     m.form.querySelector('[data-fields]').innerHTML = fieldsHtml(d);
+                    m.form.querySelector('input[name="for_all"]').checked = !d.private;
                 });
             }
         }).catch(function (err) { toast(esc(err.message)); });
     }
     if ($('ch-add-bot')) { $('ch-add-bot').addEventListener('click', openAddBot); }
+
+    // ---------- Написать первым (личный аккаунт: бот этого не умеет)
+    function startAccounts() {
+        return accounts.filter(function (a) { return a.start && a.active; });
+    }
+    function openNewChat() {
+        var list = startAccounts();
+        if (!list.length) { return; }
+        var preferred = source.indexOf('a:') === 0 ? parseInt(source.slice(2), 10) : 0;
+        var body = (list.length > 1
+                ? '<div class="form-group"><label>От кого</label><select class="form-control" name="account_id">'
+                    + list.map(function (a) { return '<option value="' + a.id + '"' + (a.id === preferred ? ' selected' : '') + '>' + esc(a.name) + '</option>'; }).join('')
+                    + '</select></div>'
+                : '<input type="hidden" name="account_id" value="' + list[0].id + '"><p class="ch-modal-intro">От имени ' + esc(list[0].name) + '</p>')
+            + '<div class="form-group"><label>Кому</label><input class="form-control" name="to" required autocomplete="off" placeholder="@ivan, t.me/ivan или +7 999 123-45-67">'
+            + '<p class="help-block">По номеру человек находится, только если его настройки Telegram это разрешают.</p></div>'
+            + '<div class="form-group"><label>Сообщение</label><textarea class="form-control" name="text" rows="4" required maxlength="4000"></textarea></div>';
+        modal('Написать первым', body, 'Отправить', function (api) {
+            api.busy(true, 'Ищем человека…');
+            request('POST', BASE + '/start', new FormData(api.form)).then(function (res) {
+                api.close();
+                if (!res.data.delivered) {
+                    toast(esc('Чат создан, но сообщение не ушло: ' + (res.data.error || 'неизвестная причина')));
+                }
+                openChat(res.data.id, true);
+            }).catch(function (err) {
+                api.busy(false);
+                api.error(err.message);
+            });
+        });
+    }
+    $('ch-new-chat').addEventListener('click', openNewChat);
 
     // ---------- Задачи из чата
     function setTaskCount(tasks) {
