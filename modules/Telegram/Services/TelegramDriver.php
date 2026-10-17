@@ -218,6 +218,8 @@ class TelegramDriver implements ChannelDriver
             'name'                => $name,
             'text'                => $text,
             'subject'             => 'Telegram: '.$name,
+            // По @имени человека находят, когда в список рассылки вписали «@ivan».
+            'username'            => (string) ($from['username'] ?? ''),
             'created_at'          => isset($message['date'])
                 ? date('Y-m-d H:i:s', (int) $message['date'])
                 : now(),
@@ -379,10 +381,14 @@ class TelegramDriver implements ChannelDriver
             if ($response->getStatusCode() === 200) {
                 return true;
             }
-            \Log::error('[telegram] '.$method.': '.$this->redact((string) $response->getBody()));
+            $body = (string) $response->getBody();
+            $data = json_decode($body, true);
+            $this->lastError = (string) ($data['description'] ?? ('ответ '.$response->getStatusCode()));
+            \Log::error('[telegram] '.$method.': '.$this->redact($body));
 
             return false;
         } catch (\Throwable $e) {
+            $this->lastError = 'нет связи с Telegram';
             \Log::error('[telegram] '.$method.': '.$this->redact($e->getMessage()));
 
             return false;
@@ -394,6 +400,12 @@ class TelegramDriver implements ChannelDriver
      * содержит токен целиком, а текст сетевой ошибки — этот адрес: без очистки токен,
      * то есть полный доступ к боту, оседал бы в журнале приложения.
      */
+    /** Причина последней неудачи — для отчёта рассылки и заметки в чате. */
+    public function lastError(): string
+    {
+        return $this->lastError;
+    }
+
     public function redact(string $text): string
     {
         $token = $this->token();

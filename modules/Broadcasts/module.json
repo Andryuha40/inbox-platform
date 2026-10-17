@@ -1,0 +1,19 @@
+{
+    "name": "Broadcasts",
+    "alias": "broadcasts",
+    "description": "Рассылки по спискам: письма клиентам и сообщения в Telegram",
+    "version": "1.0.0",
+    "author": "Inbox Platform",
+    "requiredAppVersion": "1.8.0",
+    "keywords": [],
+    "active": 1,
+    "order": 0,
+    "providers": [
+        "Modules\\Broadcasts\\Providers\\BroadcastsServiceProvider"
+    ],
+    "aliases": {},
+    "files": [
+        "start.php"
+    ],
+    "requires": []
+}

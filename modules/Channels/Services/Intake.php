@@ -146,6 +146,16 @@ class Intake
             self::saveAttachments($attachments, $conversation, $thread);
         }
         self::bind($claim, $conversation, $thread);
+        self::remember($mailboxId, $customer, $externalId, $message);
+
+        // Модулям (рассылки и т. п.): сообщение принято. Сбой подписчика не должен
+        // стоить клиенту его сообщения — оно уже в переписке.
+        try {
+            \Eventy::action('channels.message_received', $conversation, $message,
+                ChannelRegistry::accountForMailbox($mailboxId));
+        } catch (\Throwable $e) {
+            \Log::error('[channels] обработчик входящего сообщения: '.$e->getMessage());
+        }
 
         // Событий здесь не поднимаем: ядро делает это само. Уведомления сотрудникам
         // и действия модулей идут из Thread::createExtended (и для нового диалога, и для
@@ -153,6 +163,92 @@ class Intake
         // на каждое сообщение клиента. Своя рассылка поверх дала бы двойные уведомления.
 
         return $conversation;
+    }
+
+    /**
+     * Запомнить, что человек писал этому боту: теперь бот может писать ему первым
+     * (рассылки, «написать первым»). Заодно снимаем отметку «заблокировал бота» —
+     * раз пишет, значит разблокировал.
+     */
+    private static function remember(int $mailboxId, Customer $customer, string $externalId, array $message): void
+    {
+        try {
+            $account = ChannelRegistry::accountForMailbox($mailboxId);
+            if (!$account) {
+                return;
+            }
+            $username = ltrim(trim((string) ($message['username'] ?? '')), '@');
+            $values = [
+                'external_id'     => mb_substr($externalId, 0, 191),
+                'name'            => mb_substr(trim((string) ($message['name'] ?? '')), 0, 191) ?: null,
+                'last_message_at' => now(),
+                'blocked_at'      => null,
+                'updated_at'      => now(),
+            ];
+            if ($username !== '') {
+                $values['username'] = mb_strtolower(mb_substr($username, 0, 191));
+            }
+            $key = ['account_id' => $account->id, 'customer_id' => $customer->id];
+            if (DB::table('channel_contacts')->where($key)->exists()) {
+                DB::table('channel_contacts')->where($key)->update($values);
+            } else {
+                DB::table('channel_contacts')->insert($key + $values + ['created_at' => now()]);
+            }
+        } catch (\Throwable $e) {
+            // Таблицы ещё нет или сбой базы — сообщение важнее справочника.
+            \Log::error('[channels] справочник контактов: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * Написать человеку первым — рассылка или «написать первым».
+     *
+     * Сообщение ложится в его чат с этим ботом (продолжает свежий или открывает новый),
+     * чтобы ответ клиента пришёл в переписку с контекстом. Создаётся без событий ядра:
+     * при рассылке на сотни человек события дали бы сотни уведомлений сотрудникам.
+     * Отправку делает Outgoing::deliver() — с той же защитой от двойной отправки.
+     *
+     * @return array [Conversation, Thread]
+     */
+    public static function outgoing(int $channelCode, int $mailboxId, Customer $customer, string $html, int $userId,
+                                    string $subject = ''): array
+    {
+        $conversation = self::openConversation($customer->id, $mailboxId, $channelCode);
+        if (!$conversation) {
+            $conversation = new Conversation();
+            $conversation->type = Conversation::TYPE_CHAT;
+            $conversation->subject = $subject !== '' ? $subject : ('Сообщение: '.trim((string) $customer->getFullName(true)));
+            $conversation->mailbox_id = $mailboxId;
+            $conversation->source_via = Conversation::PERSON_USER;
+            $conversation->source_type = Conversation::SOURCE_TYPE_WEB;
+            $conversation->customer_id = $customer->id;
+            $conversation->customer_email = '';
+            $conversation->state = Conversation::STATE_PUBLISHED;
+            $conversation->status = Conversation::STATUS_PENDING;
+            $conversation->channel = $channelCode;
+            $conversation->created_by_user_id = $userId;
+            $conversation->preview = '';
+            $conversation->updateFolder();
+            $conversation->save();
+        }
+
+        // Счётчики, время ответа и начало сообщения в списке ставит наблюдатель ядра.
+        $thread = Thread::create($conversation, Thread::TYPE_MESSAGE, $html, [
+            'created_by_user_id' => $userId,
+            'source_via'         => Thread::PERSON_USER,
+            'source_type'        => Thread::SOURCE_TYPE_WEB,
+            'customer_id'        => $customer->id,
+        ]);
+        $conversation = $conversation->fresh();
+        if ((int) $conversation->status !== Conversation::STATUS_PENDING) {
+            // Ждём ответа клиента — чат не должен висеть «ждёт ответа» у сотрудников.
+            $conversation->status = Conversation::STATUS_PENDING;
+            $conversation->updateFolder();
+            $conversation->save();
+        }
+        $conversation->mailbox->updateFoldersCounters();
+
+        return [$conversation, $thread];
     }
 
     /** Отсекаем пустые и слишком крупные файлы до того, как они займут память и диск. */

@@ -121,7 +121,8 @@ class Outgoing
                 } else {
                     $sent = (bool) $driver->send($conversation, $text, $files);
                     if (!$sent) {
-                        $error = 'мессенджер не принял сообщение';
+                        $reason = method_exists($driver, 'lastError') ? trim((string) $driver->lastError()) : '';
+                        $error = 'мессенджер не принял сообщение'.($reason !== '' ? ': '.$reason : '');
                     }
                 }
             } catch (\Throwable $e) {

@@ -14,6 +14,7 @@
 | ИИ-помощник: сводки за день и неделю, ответы на вопросы по переписке, «что стоит открыть» | модуль `MailAssistant`, ключ вписывается в настройках |
 | Фирменный вид: логотип, цвета, название, значок вкладки | модуль `Brand`, меняется в интерфейсе |
 | Мессенджеры: отдельный раздел в виде мессенджера — чаты, смайлики, файлы, отправка по Enter | модуль `Channels` + драйвер `Telegram`; другие каналы — драйвером ([как написать](docs/channels.md)) |
+| Рассылки: письма и Telegram по спискам, отписка, приглашение в бота | модуль `Broadcasts` ([как устроено](docs/broadcasts.md)) |
 | Антивирус для вложений | по желанию, профиль `antivirus` |
 
 Основа — [FreeScout](https://github.com/freescout-help-desk/freescout), хелпдеск с открытым
@@ -56,7 +57,7 @@ sudo bash scripts/install.sh --local      # откроется на http://local
 docker-compose.yml    стек: прокси с сертификатом, приложение, база, антивирус
 .env.example          все настройки установки: адрес, пароли, версии
 caddy/Caddyfile       единственная точка входа, сертификат получается сам
-modules/              надстройки: Brand, MailAssistant, TaskBoard, Channels, Telegram
+modules/              надстройки: Brand, MailAssistant, TaskBoard, Channels, Telegram, Broadcasts
 scripts/install.sh    установка на чистый сервер
 scripts/install-modules.sh  установка и обновление надстроек с проверками и откатом
 scripts/backup.sh     ночная зашифрованная копия
