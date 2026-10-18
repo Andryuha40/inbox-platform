@@ -32,17 +32,19 @@ class BroadcastsServiceProvider extends ServiceProvider
             $schedule->command('broadcasts:send')->everyMinute();
         });
 
-        // «Написать письмо» — первым пунктом верхнего меню, для всех сотрудников: штатно
-        // новое письмо прячется значком внутри ящика, и его не находят.
-        \Eventy::addAction('menu.append', function () {
+        // «Написать письмо» — заметной кнопкой на панели управления, для всех сотрудников:
+        // штатно новое письмо прячется маленьким значком в карточке ящика, и его не находят.
+        \Eventy::addFilter('dashboard.before', function ($html) {
             try {
                 if (auth()->user()) {
-                    echo view(self::ALIAS.'::partials.compose_menu')->render();
+                    $html .= view(self::ALIAS.'::partials.compose_button')->render();
                 }
             } catch (\Throwable $e) {
-                \Log::error('[broadcasts] пункт «Написать письмо»: '.$e->getMessage());
+                \Log::error('[broadcasts] кнопка «Написать письмо»: '.$e->getMessage());
             }
-        }, 5, 1);
+
+            return $html;
+        }, 20, 1);
 
         // Редактор письма богаче штатного: заголовки, цвет, выравнивание, таблицы.
         \Eventy::addAction('javascript', function () {
